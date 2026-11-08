@@ -183,6 +183,9 @@ importers:
       '@heisei/theme':
         specifier: workspace:*
         version: link:../theme
+      '@heisei/validation':
+        specifier: workspace:*
+        version: link:../validation
     devDependencies:
       '@types/react':
         specifier: ~18.2.45

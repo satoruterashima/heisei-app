@@ -2,27 +2,52 @@ import React, { useState } from 'react';
 import { StyleSheet, Text, View, SafeAreaView, ScrollView, TouchableOpacity } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { HEISEI_COLORS } from '@heisei/theme';
-import { Home, MessageSquare, Users, User, Menu } from 'lucide-react-native';
+import { Home, MessageSquare, Users, User, Menu, Palette } from 'lucide-react-native';
+import { DesignSystemScreen } from './src/screens/DesignSystemScreen';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'home' | 'threads' | 'community' | 'friends' | 'menu'>('home');
+  const [activeTab, setActiveTab] = useState<'home' | 'threads' | 'community' | 'friends' | 'menu' | 'designSystem'>('home');
+
+  if (activeTab === 'designSystem') {
+    return (
+      <View style={{ flex: 1 }}>
+        <DesignSystemScreen />
+        {/* Toggle back button */}
+        <TouchableOpacity
+          style={styles.backButton}
+          onPress={() => setActiveTab('home')}
+        >
+          <Text style={styles.backButtonText}>← アプリ画面へ戻る</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar style="dark" />
-      
+
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>HEISEI</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.headerTitle}>HEISEI</Text>
+          <TouchableOpacity
+            style={styles.dsButton}
+            onPress={() => setActiveTab('designSystem')}
+          >
+            <Palette size={16} color="#FFFFFF" />
+            <Text style={styles.dsButtonText}>UI Gallery</Text>
+          </TouchableOpacity>
+        </View>
         <Text style={styles.headerSubtitle}>平成の好きが見つかる交流SNS (iOS App)</Text>
       </View>
 
       {/* Main Content Area */}
       <ScrollView style={styles.content} contentContainerStyle={styles.contentContainer}>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>📱 React Native + Expo 移行完了</Text>
+          <Text style={styles.cardTitle}>📱 React Native + Expo 基盤構築済み</Text>
           <Text style={styles.cardText}>
-            HEISEIアプリのモバイル（iOS）開発基盤が正常に初期化されました。
+            HEISEIアプリのモバイル（iOS）開発基盤が正常に動作しています。右上「UI Gallery」からDesign Systemを確認できます。
           </Text>
         </View>
 
@@ -92,6 +117,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E5E7EB',
   },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   headerTitle: {
     fontSize: 22,
     fontWeight: 'bold',
@@ -101,6 +131,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#6B7280',
     marginTop: 2,
+  },
+  dsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0C4B63',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+  },
+  dsButtonText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: 'bold',
+    marginLeft: 4,
   },
   content: {
     flex: 1,
@@ -133,7 +177,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#E5E7EB',
     paddingVertical: 8,
-    paddingBottom: 24, // Safe Area padding for iOS
+    paddingBottom: 24,
   },
   navItem: {
     flex: 1,
@@ -148,5 +192,19 @@ const styles = StyleSheet.create({
   activeNavLabel: {
     color: '#FF2D6F',
     fontWeight: 'bold',
+  },
+  backButton: {
+    position: 'absolute',
+    bottom: 24,
+    alignSelf: 'center',
+    backgroundColor: '#1A2E4A',
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+    borderRadius: 20,
+  },
+  backButtonText: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 13,
   },
 });

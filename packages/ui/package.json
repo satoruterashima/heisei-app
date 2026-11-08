@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@heisei/theme": "workspace:*"
+    "@heisei/theme": "workspace:*",
+    "@heisei/validation": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "~18.2.45",
