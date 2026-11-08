@@ -26,6 +26,7 @@ Next.js（App Router）+ TypeScript + Hono + Cloudflare Workers + Supabase Postg
 
 * フロント・API・ドメインロジック・ジョブ・DBを分離する。
 * 将来のReact Native/Flutterから同じAPIを利用できるようにする。
+  > **2026-11-09追記**: React Native実装（`apps/mobile`, Expo）は、ADR-0001に基づき本節のWeb先行方針に先行する形で既に構築済みである。ADR-0002（2026-11-09, CEO決定）によりWeb/PWA（`apps/web`, Next.js App Router）を第一段階として新設するが、`apps/mobile`は削除せず将来資産として維持し、同じHono API（`apps/api`）・`packages/domain`・`packages/auth`を共有する。
 * 課金、コイン、認証、通報、処分はAPI経由かつ監査可能にする。クライアント側で上限判定・コイン消費・会員特典を決定しない。
 * 初期は単一PostgreSQLを中心にし、Redisや検索エンジンは必要になってから追加する（採用しない技術を参照）。
 
