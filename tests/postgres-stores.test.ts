@@ -187,6 +187,48 @@ describe('PostgreSQL identity and block stores', () => {
     });
   });
 
+  it('normalizes mixed-case actor/target UUIDs to the same lowercase SQL parameters and audit row (HEISEI-SEC-002)', async () => {
+    const actorLower = '00000000-0000-4a00-8000-00000000000a';
+    const targetLower = '00000000-0000-4a00-8000-00000000000b';
+    const actorMixed = actorLower.replace(/a/g, 'A');
+    const targetMixed = targetLower.replace(/b/g, 'B');
+    const seen: Array<{ sql: string; values: readonly unknown[] }> = [];
+    const exec: TrustedPostgresExecutor = {
+      withAuthSubject: async (_s, callback) => callback({ query: async () => ({ rows: [] }) }),
+      withUserId: async (_s, callback) => callback({ query: async () => ({ rows: [] }) }),
+      withBlockWriter: async (_actorForWriter, callback) => callback({
+        query: async <Row extends Record<string, unknown>>(sql: string, values: readonly unknown[]) => {
+          seen.push({ sql, values });
+          if (sql.includes('INSERT INTO blocks')) {
+            // Mirrors a real RETURNING clause: Postgres's uuid type always
+            // renders ::text as lowercase regardless of the input literal's case.
+            return { rows: [{ block_id: '00000000-0000-4000-8000-000000000099', target_user_id: targetLower }] as unknown as readonly Row[] };
+          }
+          if (sql.includes('first_lock')) {
+            // acquirePairLocks's key-derivation query, ahead of the two lock acquisitions.
+            return { rows: [{ first_lock: '1', second_lock: '2' }] as unknown as readonly Row[] };
+          }
+          return { rows: [] as unknown as readonly Row[] };
+        },
+      }),
+    };
+    await new PostgresBlockMutationStore(exec).blockOwn(actorMixed, targetMixed, 'request-sec-002');
+
+    // The original, un-normalized mixed-case literals must never reach any SQL
+    // call (lock acquisition, insert, or audit) -- everything is normalized once,
+    // up front, in blockOwn() itself.
+    for (const call of seen) {
+      expect(call.values).not.toContain(actorMixed);
+      expect(call.values).not.toContain(targetMixed);
+    }
+
+    const insertCall = seen.find((call) => call.sql.includes('INSERT INTO blocks'));
+    expect(insertCall?.values).toEqual([actorLower, targetLower]);
+
+    const auditCall = seen.find((call) => call.sql.includes('INSERT INTO audit_logs'));
+    expect(auditCall?.values).toEqual([actorLower, targetLower, 'block.create', 'request-sec-002']);
+  });
+
   it('integrates a real JWT with the session API and the identity store', async () => {
     const { verifier, token } = await signedToken();
     const app = createApiAppWithDatabase({ verifier, executor: executorFor([identityRow]) });
