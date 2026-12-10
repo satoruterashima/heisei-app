@@ -164,6 +164,9 @@ importers:
       typescript:
         specifier: ^5.4.5
         version: 5.9.3
+      vitest:
+        specifier: 1.5.3
+        version: 1.5.3(@types/node@20.19.43)(supports-color@8.1.1)(terser@5.51.2)
 
   packages/api-client:
     dependencies:
