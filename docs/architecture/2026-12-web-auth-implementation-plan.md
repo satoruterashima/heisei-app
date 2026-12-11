@@ -43,7 +43,7 @@
 
 - **CSRF**: `SameSite=Strict`を一次防御、`Origin`ヘッダー検証（`apps/web/lib/origin-guard.ts`の`checkSameOrigin`）を二次防御とする二重防御。すべての状態変更BFFルート（POST/PUT/PATCH/DELETE）はこの順でチェックする：① Origin検証 → ② セッションCookie検証 → ③（実装時）認可確認。
 - **CORS**: `apps/api`（Hono）側に**Web用のCORS許可を追加しない**ことを推奨する。BFF方式を採用する限り、ブラウザは`apps/api`を直接呼ばず、常にNext.jsサーバー経由（サーバー間通信）になるため、Hono側のCORS設定は変更不要（既存のExpo向けBearer JWT契約をそのまま維持）。これはアーキテクチャ上「ブラウザから直接Honoを叩けない」ことを保証する境界そのものでもある。
-- **`NEXT_PUBLIC_APP_ORIGIN`環境変数**：Origin検証の比較対象。デプロイ時に設定必須とし、未設定の場合は`500`で失敗する実装にしている（フェイルクローズ、`apps/web/app/api/auth/logout/route.ts`等を参照）。
+- **`APP_ORIGIN`環境変数**：Origin検証の比較対象。`NEXT_PUBLIC_`を付けないサーバー専用の実行時変数（付けるとビルド時に値が埋め込まれる。HEISEI-WEB-003で変更）。デプロイ時に設定必須とし、未設定の場合は`500`で失敗する実装にしている（フェイルクローズ、`apps/web/app/api/auth/logout/route.ts`等を参照）。
 
 ## 4. 実装したプロトタイプ（モックのみ、実認証・実API接続なし）
 

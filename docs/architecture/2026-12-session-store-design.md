@@ -74,19 +74,17 @@ interface SessionDoState {
 
 重要なセキュリティ要件（HEISEI-WEB-003 9章）: **InMemorySessionStoreが本番で誤って有効化されない**ことを保証する必要がある。
 
-現状の確認結果:
-- `apps/web/lib/session-store.ts`の`sessionStore`シングルトンは、現時点で**唯一の実装**であり、環境分岐は存在しない。つまり、Durable Objects版の実装が追加されるまでは、**プロトタイプがそのまま本番に出荷されうる状態**である。
-- `apps/web/app/api/auth/mock-login/route.ts`は名前に"mock"と明記され、ファイル冒頭のコメントで「DEV/TEST-ONLY MOCK」と明記されているが、**コード上でproduction buildからのアクセスを機械的に拒否する仕組みは現時点で存在しない**（コメントによる注意喚起のみ）。
+実装済みの対策（HEISEI-WEB-003）:
+- `apps/web/lib/session-store.ts`の`isMockAuthAllowed()`は、`NODE_ENV`が`development`または`test`のときだけ真になる許可リスト方式（未定義なら無効）。
+- 偽の場合、`/api/auth/mock-login`は404、`InMemorySessionStore.create`は例外、`get`は常に`null`（認証済みルートは401）。
+- 契約テストで`production`と未定義の両方を検証。`next build`＋`next start`で`mock-login`が404になることも確認した。vinext/OpenNext上では未確認。
 
-**今回確認できたこと（本書の範囲では実装せず、次期対応として明記）**:
-- 本番実装時は、`SessionStore`の実装選択を環境変数（例: `NODE_ENV`またはCloudflare Workersの`env`バインディングの有無）で分岐させ、**Durable Objectsバインディングが存在しない環境ではモック実装を使わず起動時エラーにする**（フェイルセーフ、「設定忘れで本番がモックのまま動く」事故を防ぐ）設計にすべきである。
-- `mock-login`ルート自体も、本番ビルドでは**ルート自体が存在しない**ことが望ましい（Next.jsの環境分岐でビルド時に除外する、または本番デプロイ設定で明示的にこのルートパスをブロックする）。これは次期実装（WEB-004候補、12章参照）で対応する。
-- モック認証・テスト用JWT発行経路がproduction buildから利用可能になっていないかの検証: 今回`next build`の出力ルート一覧（本書の品質検証結果、別添の最終報告12章参照）で`/api/auth/mock-login`が**ビルド後も通常のdynamicルートとして含まれている**ことを確認した。**これは現状のリスクとして明記する**：本番デプロイ時にこのルートを無効化する仕組みが実装されるまでは、モックログインが本番でも technically reachableである。
+ルート自体はビルド出力に残る。本番実装ではDurable Objects版の`SessionStore`に差し替え、`mock-login`を削除する。
 
 ## 12. 未決定・持ち越し事項（CEO/CTO確認が必要）
 
 - セッション有効期限の正式な値（固定 or スライディング）。
 - ユーザー単位の全端末ログアウト機能の実装要否・優先度。
 - Durable Objects障害時のフェイルクローズ方針の正式承認（本書では安全側の推奨として記載したのみ）。
-- `mock-login`ルートを本番ビルドから除外する仕組みの実装（次期Issue候補）。
+- 実認証の実装時に`mock-login`ルートを削除する（本番では無効化済み）。
 - リフレッシュトークン機構の要否（現状`packages/auth`に存在しないため、導入するか、JWT期限切れ時は常に再ログインを求める方針で割り切るかの判断）。
