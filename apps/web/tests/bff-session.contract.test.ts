@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
 import { sessionStore } from '@/lib/session-store';
@@ -31,15 +31,16 @@ function extractSetCookie(response: Response): string | undefined {
 }
 
 describe('BFF session prototype', () => {
-  const previousOrigin = process.env.NEXT_PUBLIC_APP_ORIGIN;
+  const previousOrigin = process.env.APP_ORIGIN;
 
   beforeEach(() => {
-    process.env.NEXT_PUBLIC_APP_ORIGIN = APP_ORIGIN;
+    process.env.APP_ORIGIN = APP_ORIGIN;
     sessionStore.__clearAllForTests();
   });
 
   afterEach(() => {
-    process.env.NEXT_PUBLIC_APP_ORIGIN = previousOrigin;
+    process.env.APP_ORIGIN = previousOrigin;
+    vi.unstubAllEnvs();
   });
 
   it('mock-login sets an HttpOnly, Secure, SameSite=Strict cookie containing only an opaque id', async () => {
@@ -118,5 +119,29 @@ describe('BFF session prototype', () => {
       postJson(`${APP_ORIGIN}/api/bff/example-action`, {}, { origin: APP_ORIGIN }),
     );
     expect(response.status).toBe(401);
+  });
+
+  it.each(['production', ''])('disables mock authentication when NODE_ENV is "%s"', async (nodeEnv) => {
+    const loginResponse = await mockLogin(
+      postJson(`${APP_ORIGIN}/api/auth/mock-login`, { userId: 'user-4', bearerToken: 'token-4' }),
+    );
+    const cookieHeader = extractSetCookie(loginResponse)!.split(';')[0];
+
+    vi.stubEnv('NODE_ENV', nodeEnv);
+
+    const blocked = await mockLogin(
+      postJson(`${APP_ORIGIN}/api/auth/mock-login`, { userId: 'user-4', bearerToken: 'token-4' }),
+    );
+    expect(blocked.status).toBe(404);
+    expect(extractSetCookie(blocked)).toBeUndefined();
+    await expect(
+      sessionStore.create({ userId: 'user-4', bearerToken: 'token-4', expiresAt: Date.now() + 1000 }),
+    ).rejects.toThrow('disabled');
+
+    // Even a session created earlier is not honoured.
+    const action = await exampleAction(
+      postJson(`${APP_ORIGIN}/api/bff/example-action`, {}, { cookie: cookieHeader, origin: APP_ORIGIN }),
+    );
+    expect(action.status).toBe(401);
   });
 });

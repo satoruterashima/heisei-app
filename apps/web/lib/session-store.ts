@@ -23,16 +23,27 @@ export interface SessionStore {
   destroy(sessionId: string): Promise<void>;
 }
 
+/**
+ * Allow-list, so the mock fails closed: production builds, and any runtime that does
+ * not define NODE_ENV, get no mock authentication at all.
+ */
+export function isMockAuthAllowed(): boolean {
+  const env: string | undefined = process.env.NODE_ENV;
+  return env === 'development' || env === 'test';
+}
+
 export class InMemorySessionStore implements SessionStore {
   private readonly sessions = new Map<string, SessionRecord>();
 
   async create(record: Omit<SessionRecord, 'createdAt'>): Promise<{ sessionId: string }> {
+    if (!isMockAuthAllowed()) throw new Error('InMemorySessionStore is disabled outside development/test');
     const sessionId = crypto.randomUUID();
     this.sessions.set(sessionId, { ...record, createdAt: Date.now() });
     return { sessionId };
   }
 
   async get(sessionId: string): Promise<SessionRecord | null> {
+    if (!isMockAuthAllowed()) return null;
     const record = this.sessions.get(sessionId);
     if (!record) return null;
     if (record.expiresAt <= Date.now()) {

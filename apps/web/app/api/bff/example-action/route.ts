@@ -16,9 +16,9 @@ import { checkSameOrigin } from '@/lib/origin-guard';
 //      AccessPolicyService make the authorization decision server-side, exactly as it
 //      already does for apps/mobile. No new authorization logic belongs in apps/web.
 export async function POST(request: NextRequest) {
-  const allowedOrigin = process.env.NEXT_PUBLIC_APP_ORIGIN;
+  const allowedOrigin = process.env.APP_ORIGIN;
   if (!allowedOrigin) {
-    return NextResponse.json({ error: { code: 'misconfigured', message: 'NEXT_PUBLIC_APP_ORIGIN is not set' } }, { status: 500 });
+    return NextResponse.json({ error: { code: 'misconfigured', message: 'APP_ORIGIN is not set' } }, { status: 500 });
   }
   const originCheck = checkSameOrigin(request, allowedOrigin);
   if (!originCheck.ok) {

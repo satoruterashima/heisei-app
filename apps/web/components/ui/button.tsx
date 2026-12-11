@@ -34,13 +34,8 @@ export interface ButtonProps
   ref?: React.Ref<HTMLButtonElement>;
 }
 
-// React 19 / Next.js 16 upgrade note: `ref` is now an ordinary prop on function
-// components (forwardRef is no longer required, and is being phased out). This also
-// sidesteps a known @types/react 19.x issue where React.forwardRef(...)'s
-// ForwardRefExoticComponent type fails JSX's ElementType check ("cannot be used as a
-// JSX component ... Property 'children' is missing ... required in type
-// 'ReactPortal'") -- confirmed via `tsc` during this upgrade; see docs/architecture/
-// 2026-12-web-runtime-validation.md for the full diagnosis.
+// React 19: `ref` is an ordinary prop on function components, so React.forwardRef is
+// no longer needed (it is being phased out).
 function Button({ className, variant, size, ref, ...props }: ButtonProps) {
   return <button ref={ref} className={cn(buttonVariants({ variant, size, className }))} {...props} />;
 }

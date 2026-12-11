@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import { sessionStore, SESSION_TTL_MS } from '@/lib/session-store';
+import { isMockAuthAllowed, sessionStore, SESSION_TTL_MS } from '@/lib/session-store';
 import { SESSION_COOKIE_NAME, defaultSessionCookieOptions, sessionCookieAttributes } from '@/lib/session-cookie';
 
 // DEV/TEST-ONLY MOCK. This route does not verify any credential, call packages/auth,
@@ -13,6 +13,9 @@ import { SESSION_COOKIE_NAME, defaultSessionCookieOptions, sessionCookieAttribut
 // the session exactly as below. The route path and response shape are also mocked;
 // the real route will not be named "mock-login".
 export async function POST(request: NextRequest) {
+  // Answer as if the route did not exist in production.
+  if (!isMockAuthAllowed()) return new NextResponse(null, { status: 404 });
+
   const body = (await request.json().catch(() => null)) as { userId?: unknown; bearerToken?: unknown } | null;
   if (!body || typeof body.userId !== 'string' || typeof body.bearerToken !== 'string') {
     return NextResponse.json({ error: { code: 'invalid_request', message: 'userId and bearerToken are required' } }, { status: 400 });
