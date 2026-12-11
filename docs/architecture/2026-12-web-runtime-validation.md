@@ -81,3 +81,19 @@
 
 - (a) `apps/web/tsconfig.json`の`jsx`が`preserve`のままだと、forwardRef系コンポーネント（lucide-reactを含む）で型エラー（TS2786）になった。`react-jsx`で解消した。
 - (b) TurbopackはNodeNext形式の`.js`指定を`.ts`へ解決できない。`next.config.mjs`の`turbopack.resolveAlias`（値は`apps/web`からの相対パス）で回避した。絶対パスや`file://`は失敗した。
+
+## PWA最終確認（HEISEI-WEB-003 Phase 7）
+
+`next build`＋`next start`（Next.js 16.5.0）を、CEOの作業環境と分離したヘッドレスEdgeで確認した。vinext/OpenNext上の結果ではない。確認後の変更はモック認証ガード、Origin環境変数、テスト用依存のみで、画面は変えていない。
+
+| 項目 | 結果 |
+|---|---|
+| 5画面（375 / 768 / 1280px）、横スクロール無し | PASS |
+| 下部ナビ（375pxのみ表示）、ヘッダーナビ（768px以上）、5遷移 | PASS |
+| Manifest取得・インストール可能条件のエラー0件、アイコン192/512 | PASS |
+| Service Workerがページを制御、Cache Storage・Web Storageが空 | PASS |
+| `/api/auth/session`が`no-store`、本番ビルドの`mock-login`が404 | PASS |
+| オフライン時 | ブラウザ標準のエラー画面（何もキャッシュしない仕様） |
+| 実際のインストール操作、実機（iOS/Android） | NOT RUN |
+
+軽微な指摘: ホームに`h1`が無い。`/friends`のタブ名が「HEISEI」のみ。
