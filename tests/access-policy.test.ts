@@ -13,6 +13,12 @@ const claims: JwtClaims = {
 const identity: AuthIdentity = {
   userId: '00000000-0000-4000-8000-000000000001', authLevel: 2, membership: 'free', roles: ['member'], status: 'active',
 };
+// HEISEI-WEB-003 Phase 2: a real UUID, not the bare string 'target' the HTTP-level
+// tests below used before the GET /api/v1/access route started normalizing/validating
+// targetUserId (see apps/api/src/index.ts) -- that route now rejects a non-UUID
+// targetUserId as absent, so these fixtures must look like what the route actually
+// receives in production.
+const targetUserIdFixture = '00000000-0000-4000-8000-000000000002';
 
 describe('AccessPolicyService', () => {
   const service = new AccessPolicyService();
@@ -77,7 +83,7 @@ describe('GET /api/v1/access', () => {
       verifier: { verify: async (token) => token === 'valid' ? claims : { ...claims, sub: 'forged' } },
       identityLoader: { load: async (subject) => subject === claims.sub ? { ...identity, authLevel: 3 } : null },
     });
-    const response = await app.request('/api/v1/access?operation=direct_message&targetUserId=target', { headers: { authorization: 'Bearer valid' } });
+    const response = await app.request(`/api/v1/access?operation=direct_message&targetUserId=${targetUserIdFixture}`, { headers: { authorization: 'Bearer valid' } });
     expect(response.status).toBe(200);
     expect((await response.json()).data.decision).toMatchObject({ allowed: false, reason: 'relationship_unavailable' });
     expect((await app.request('/api/v1/access?operation=post', { headers: { authorization: 'Bearer forged' } })).status).toBe(401);
@@ -118,9 +124,43 @@ describe('GET /api/v1/access', () => {
       approveRelationship: async () => true,
       approvePrerequisites: async () => true,
     });
-    const response = await app.request('/api/v1/access?operation=direct_message&targetUserId=target', { headers: { authorization: `Bearer ${token}` } });
+    const response = await app.request(`/api/v1/access?operation=direct_message&targetUserId=${targetUserIdFixture}`, { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200);
     expect((await response.json()).data.decision).toMatchObject({ allowed: true, reason: 'allowed' });
+  });
+
+  it('normalizes a mixed-case targetUserId and treats a malformed one as absent (HEISEI-WEB-003 Phase 2)', async () => {
+    const seenTargetIds: string[] = [];
+    const app = createApiApp({
+      verifier: { verify: async (token) => token === 'valid' ? { ...claims, sub: claims.sub } : { ...claims, sub: 'forged' } },
+      identityLoader: { load: async (subject) => subject === claims.sub ? { ...identity, authLevel: 3 } : null },
+      loadBlockRelation: async (_actor, target) => {
+        seenTargetIds.push(target);
+        return { blockedByActor: false, blockedByTarget: false };
+      },
+      approveRelationship: async () => true,
+      approvePrerequisites: async () => true,
+    });
+
+    const mixedCase = targetUserIdFixture.replace('a', 'A');
+    const mixedCaseResponse = await app.request(
+      `/api/v1/access?operation=direct_message&targetUserId=${mixedCase}`,
+      { headers: { authorization: 'Bearer valid' } },
+    );
+    expect(mixedCaseResponse.status).toBe(200);
+    expect((await mixedCaseResponse.json()).data.decision).toMatchObject({ allowed: true, reason: 'allowed' });
+    expect(seenTargetIds).toEqual([targetUserIdFixture]); // normalized to lowercase before reaching loadBlockRelation
+
+    const malformedResponse = await app.request(
+      '/api/v1/access?operation=direct_message&targetUserId=not-a-uuid',
+      { headers: { authorization: 'Bearer valid' } },
+    );
+    expect(malformedResponse.status).toBe(200);
+    // Treated the same as "no targetUserId at all" -- loadBlockRelation is never called,
+    // and the operation fails on missing-target grounds rather than looking up
+    // "not-a-uuid" as a literal (which the pre-Phase-2 code would have done).
+    expect((await malformedResponse.json()).data.decision.allowed).toBe(false);
+    expect(seenTargetIds).toEqual([targetUserIdFixture]); // unchanged: still just the one call from above
   });
 
   it('returns all decisions when operation is omitted', async () => {

@@ -290,7 +290,18 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
     if (operationParam && !isAccessOperation(operationParam)) {
       return c.json({ error: { code: 'invalid_request', message: 'Unknown access operation' }, requestId: crypto.randomUUID() }, 400);
     }
-    const targetUserId = c.req.query('targetUserId');
+    // HEISEI-WEB-003 Phase 2 audit: normalize the same way the block mutation routes
+    // do (Issue #38 / SEC-002), for consistency and defense-in-depth. A full re-audit
+    // found this route does NOT currently have an existence oracle of its own --
+    // loadBlockRelation's underlying SQL (blockSql) is EXISTS(...)-based and returns
+    // {false,false} identically for "real, unrelated target" and "nonexistent target"
+    // (no FK-dependent row to leak), and no self-access comparison in
+    // AccessPolicyService uses targetUserId today -- but an unnormalized, unvalidated
+    // targetUserId reaching policy.decide()/loadBlockRelation/approveRelationship as a
+    // raw string is still a latent inconsistency with every other route's input
+    // handling, so it's normalized here rather than left as the one exception.
+    const targetUserIdRaw = c.req.query('targetUserId');
+    const targetUserId = targetUserIdRaw ? (normalizeUuid(targetUserIdRaw) ?? undefined) : undefined;
     const authContext = getOptionalAuth(c);
     let blockRelation: AccessPolicyInput['blockRelation'];
     if (targetUserId && authContext && options.loadBlockRelation) {
