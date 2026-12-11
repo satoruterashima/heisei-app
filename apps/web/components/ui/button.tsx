@@ -30,13 +30,19 @@ const buttonVariants = cva(
 
 export interface ButtonProps
   extends React.ButtonHTMLAttributes<HTMLButtonElement>,
-    VariantProps<typeof buttonVariants> {}
+    VariantProps<typeof buttonVariants> {
+  ref?: React.Ref<HTMLButtonElement>;
+}
 
-const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant, size, ...props }, ref) => (
-    <button ref={ref} className={cn(buttonVariants({ variant, size, className }))} {...props} />
-  ),
-);
-Button.displayName = 'Button';
+// React 19 / Next.js 16 upgrade note: `ref` is now an ordinary prop on function
+// components (forwardRef is no longer required, and is being phased out). This also
+// sidesteps a known @types/react 19.x issue where React.forwardRef(...)'s
+// ForwardRefExoticComponent type fails JSX's ElementType check ("cannot be used as a
+// JSX component ... Property 'children' is missing ... required in type
+// 'ReactPortal'") -- confirmed via `tsc` during this upgrade; see docs/architecture/
+// 2026-12-web-runtime-validation.md for the full diagnosis.
+function Button({ className, variant, size, ref, ...props }: ButtonProps) {
+  return <button ref={ref} className={cn(buttonVariants({ variant, size, className }))} {...props} />;
+}
 
 export { Button, buttonVariants };

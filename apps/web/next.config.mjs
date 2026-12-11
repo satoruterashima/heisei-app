@@ -1,3 +1,14 @@
+// resolveAlias values are resolved relative to THIS config file's directory (apps/web),
+// not relative to the file containing the matched import specifier
+// (packages/validation/src) -- confirmed empirically. A path relative to apps/web
+// (forward slashes) resolves correctly AND is treated as part of the normal
+// (non-external) module graph, unlike an absolute path or file:// URL, both of which
+// resolve the file correctly but then fail at the chunking stage ("the chunking
+// context (unknown) does not support external modules") because Turbopack treats
+// anything outside its detected project root addressed by a fully-resolved path as
+// external. A plain relative-from-apps/web specifier avoids that classification.
+const validationSrc = (file) => `../../packages/validation/src/${file}`;
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -5,16 +16,24 @@ const nextConfig = {
   // TypeScript source (main/types point at ./src/index.ts), so Next must transpile
   // them itself rather than expecting pre-built JS, same as apps/mobile does via Metro.
   transpilePackages: ['@heisei/domain', '@heisei/theme', '@heisei/validation'],
-  webpack: (config) => {
-    // @heisei/validation's internal files use explicit NodeNext-style `.js` import
-    // specifiers that point at sibling `.ts` files (e.g. `export * from
-    // './report-security.js'`, which is actually report-security.ts). Webpack's default
-    // resolver looks for a literal .js file and fails; this alias makes it also try the
-    // TypeScript source, matching how tsc/Vitest/Wrangler already resolve these imports.
-    config.resolve.extensionAlias = {
-      '.js': ['.ts', '.tsx', '.js'],
-    };
-    return config;
+  // Next.js 16 defaults to Turbopack, which does not read a webpack() function at all
+  // (confirmed: Next.js 16 docs state "Turbopack replaces webpack, so webpack() configs
+  // are not recognized"). The previous Next 14 / webpack-era fix lived here as a
+  // `webpack(config) { config.resolve.extensionAlias = ... }` function; see git history
+  // for that exact code. Turbopack has no equivalent to webpack's resolve.extensionAlias
+  // (confirmed open gap, tracked at github.com/vercel/next.js/issues/82945): it cannot
+  // resolve a NodeNext-style `./foo.js` specifier to a sibling `foo.ts` file on its own.
+  // @heisei/validation/src/index.ts does exactly this
+  // (`export * from './report-security.js'`, `'./secret-report-key-provider.js'`), which
+  // apps/api/packages/validation's own consumers (tsc, Vitest, Wrangler/esbuild) all
+  // resolve correctly already, so the fix belongs here in apps/web's bundler config, not
+  // in that shared, already-tested source file. See docs/architecture/
+  // 2026-12-web-runtime-validation.md for the full diagnosis.
+  turbopack: {
+    resolveAlias: {
+      './report-security.js': validationSrc('report-security.ts'),
+      './secret-report-key-provider.js': validationSrc('secret-report-key-provider.ts'),
+    },
   },
 };
 

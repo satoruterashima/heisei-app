@@ -13,3 +13,12 @@ allowBuilds:
   esbuild: true
   sharp: true
   workerd: true
+
+# HEISEI-WEB-003 Phase 1: patch two HIGH-severity transitive advisories pulled in by
+# next@16.5.0's bundled postcss (apps__web>next>postcss>{nanoid,source-map-js}).
+# Both are build-time-only tooling (CSS processing of our own source, not
+# runtime/user-input handling), but patched versions are trivially available as
+# same-major patch bumps, so pin them rather than leave a known-fixable High open.
+overrides:
+  nanoid@<3.3.18: ">=3.3.18"
+  source-map-js@<1.2.2: ">=1.2.2"
