@@ -60,7 +60,7 @@ first/reapply behavior. It never connects to a configured external database.
 Re-running the migration is intended to be idempotent. A rollback is performed by
 discarding the disposable database. On a database containing data, use an
 approved expand/contract migration and backup procedure; do not execute a
-destructive down migration. Production, staging, Supabase, and shared databases
+destructive down migration. Production, staging, and shared databases
 are explicitly out of scope.
 
 `0005_report_operations_local.sql` and `0006_report_case_assignments_local.sql`

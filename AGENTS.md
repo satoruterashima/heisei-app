@@ -204,7 +204,7 @@ README、設計書、仕様書、要件定義書、Issue、ADR、レビュー、
 * DB接続情報
 * GitHub Token
 * Cloudflare API Token
-* Supabase Service Role Key
+* Neon / PostgreSQL接続文字列
 * LINE Channel Secret
 * LINE Channel Access Token
 * Redis接続情報
@@ -557,7 +557,7 @@ package managerは既存プロジェクトに合わせる。
 * Cloudflareへのデプロイ
 * Vercelへのデプロイ
 * Renderへのデプロイ
-* Supabase本番変更
+* Neon本番DB変更
 * LINE公式アカウント設定変更
 * 外部サービスのリソース作成
 * 外部サービスのリソース削除

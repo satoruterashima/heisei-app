@@ -18,6 +18,7 @@ ADR-0001（2026-10-22、DRAFT）は「iOS先行」を提案として記録した
 ## 対象外（本決定では確定しない事項）
 
 - **DBプロバイダ（Supabase vs Neon）は未決定事項として明示する。** `.claude/rules/database.md`・`docs/architecture/api-db-trust-boundaries.md`はSupabase PostgreSQL/Authと記載しているが、実装（`packages/database/src/production-config.ts`）はNeon Postgresを使用しており、本ADRはこの不一致を解決しない。本決定の実行（`apps/web`構築）では、DBプロバイダをいずれの方向にも変更しない。
+  - 追記（2026-12-21）: Neon PostgreSQLに確定した（[ADR-0003](0003-neon-postgresql-continuation.md)）。上の記述は決定時点の記録として残す。
 - **既存のCloudflare/Neon stagingリソースの状態は変更しない。** `docs/audits/HEISEI-RECONCILE-PROOF-12-CLOSEOUT.md`に記録されたproof/staging双方の`uncertain`予約（proof 2件・staging 4件）、および関連するNeon project/branch、Worker、Durable Objects、Hyperdrive、Access application/policyは、本ADR・本決定に基づく作業では停止・削除・更新しない。
 - 会費（315円/550円）、決済方式の分離、コイン規約、認証事業者選定、コミュニティ作成条件等、`docs/decisions/open-questions.md`に記載の他の未決定事項は、本決定の対象外であり変更しない。
 

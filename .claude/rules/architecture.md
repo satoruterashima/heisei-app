@@ -4,17 +4,17 @@
 
 ## 1. 採用技術（正式第一候補）
 
-Next.js（App Router）+ TypeScript + Hono + Cloudflare Workers + Supabase PostgreSQL/Auth/Realtime + Drizzle ORM + Cloudflare R2 + Cloudflare Queues/Cron Triggers + Gemini API + Stripe + PWA。TypeScriptで統一する。
+Next.js（App Router）+ TypeScript + Hono + Cloudflare Workers + Neon PostgreSQL + 自前JWT検証（packages/auth） + Drizzle ORM + Cloudflare R2 + Cloudflare Queues/Cron Triggers + Gemini API + Stripe + PWA。TypeScriptで統一する。
 
 | 領域 | 採用 |
 |---|---|
 | Web | Next.js App Router / TypeScript / PWA |
 | UI | Tailwind CSS / shadcn/ui を基盤に独自デザイン（詳細は `design.md`） |
 | API | Hono / Cloudflare Workers |
-| DB | Supabase PostgreSQL（詳細は `database.md`） |
-| 認証 | Supabase Auth（メール）＋ SMS OTPプロバイダー |
+| DB | Neon PostgreSQL（詳細は `database.md`、[ADR-0003](../../docs/adr/0003-neon-postgresql-continuation.md)） |
+| 認証 | JWT検証は自前実装（`packages/auth`）。メール/SMS認証の事業者は未確定 |
 | ORM | Drizzle ORM |
-| Realtime | Supabase Realtime（通知のみに限定） |
+| Realtime | 未確定（通知のみに限定する方針は維持） |
 | Storage | Cloudflare R2 |
 | Queue/Cron | Cloudflare Queues / Cron Triggers |
 | AI | Gemini API（無料枠から開始） |
