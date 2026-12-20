@@ -35,6 +35,14 @@ jobs:
         run: pnpm --config.verifyDepsBeforeRun=warn lint
       - name: Unit tests
         run: pnpm --config.verifyDepsBeforeRun=warn test
+      - name: Web BFF contract tests
+        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run test
+      - name: Web production build (Next.js)
+        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build
+      - name: Web production build (vinext, Workers; no deploy)
+        env:
+          APP_ORIGIN: http://127.0.0.1:8787
+        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build:vinext
       - name: Durable Objects runtime tests
         run: pnpm --config.verifyDepsBeforeRun=warn test:do
       - name: PostgreSQL RLS integration (disposable local Docker)
