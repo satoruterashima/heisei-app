@@ -24,3 +24,14 @@ overrides:
   # @types/react-native asks for "@types/react": "*", which would drift to the web
   # app's React 19 types. Keep the React Native packages on their React 18 types.
   "@types/react-native>@types/react": "18.2.79"
+  # Adding the vinext toolchain to apps/web would otherwise move these shared
+  # transitive versions inside the Expo tree. Pin them to their previous values.
+  "postcss@8.4>nanoid": "3.3.17"
+  "postcss@8.4>source-map-js": "1.2.1"
+  "@npmcli/fs>semver": "7.8.5"
+  "npm-package-arg@11>semver": "7.8.5"
+  "debug@2>supports-color": "8.1.1"
+  # Scoped: magic-string 1.x (vinext toolchain) needs sourcemap-codec 1.6.
+  "magic-string@0.30>@jridgewell/sourcemap-codec": "1.5.5"
+  "@jridgewell/gen-mapping>@jridgewell/sourcemap-codec": "1.5.5"
+  "@jridgewell/trace-mapping>@jridgewell/sourcemap-codec": "1.5.5"
