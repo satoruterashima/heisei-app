@@ -97,3 +97,17 @@
 | 実際のインストール操作、実機（iOS/Android） | NOT RUN |
 
 軽微な指摘: ホームに`h1`が無い。`/friends`のタブ名が「HEISEI」のみ。
+
+## 本体へのvinext導入後の確認（HEISEI-WEB-003-R1、2026-12-21）
+
+vinext 1.4.9を`apps/web`に導入した状態（[ADR-0004](../adr/0004-vinext-cloudflare-workers.md)）で、ローカルのworkerdを使って確認した。
+
+| 確認 | 結果 |
+|---|---|
+| `vite build`、`vite preview`で5画面・404・Manifest・Service Worker | PASS |
+| 3つの画面幅、クライアント遷移5件、キャッシュ・Web Storageが空、インストール可能条件のエラー0件 | PASS |
+| 本番ビルドの`mock-login`が404、偽のセッションCookieが401 | PASS |
+| CSRF（同一Origin 200 / 他Origin・Origin無し 403）、`APP_ORIGIN`がWorkerの変数になる | PASS |
+| `vite dev`でのログイン→BFF 200→ログアウト後は未認証、Cookieの`HttpOnly`/`SameSite=Strict` | PASS |
+| Durable Object binding（一時的な検証用DOを追加して確認し、削除） | PASS |
+| HTTPS上の`Secure`属性、実デプロイ | NOT RUN |

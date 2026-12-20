@@ -57,3 +57,16 @@ High/Criticalが残っているため、リポジトリ全体を「脆弱性な�
 | 同ルートの監査ログ・キャッシュ | 監査ログは書かない読み取り専用の判定。応答は`Cache-Control: no-store`。サーバー側キャッシュキーは無い |
 | `cors()`が全ルートに無指定で適用 | **未修正**。Bearer認証のためCookie型CSRFには直結しないが、許可Originの限定を推奨 |
 | モック認証の本番到達 | `NODE_ENV`が`development`/`test`以外では404・無効（許可リスト方式）。`next start`の本番ビルドで404を確認。vinext/OpenNext上では未確認 |
+
+## 6. 本番Web/APIの残存脆弱性の評価（2026-12-21、HEISEI-WEB-003-R1）
+
+`pnpm audit --prod`（vinext導入後のlockfile）。`--prod`の結果にはExpoと`packages/testing`の依存も含まれるため、本番Web/APIに関係するものを抜き出した。
+
+| 対象 | 指摘 | 到達性の評価（コード検索による。実行時の検証はしていない） |
+|---|---|---|
+| `apps/web` | 0件 | - |
+| `apps/api`の`hono@4.13.1` | moderate 9 / low 1（修正4.13.16） | `toSSG`、`parseBody`、`hono/jsx`、`css`、`serveStatic`、`mount`、`csrf`、`validator`は未使用。残るのはクエリ解析の差異とRegExpRouterのwildcard middleware回避で、wildcardで登録しているのは`cors()`のみ。到達性は低いと推定するが、更新を推奨 |
+| `packages/validation`の`zod@3` | high 1（大きなコレクションの検証でメモリ枯渇） | 配列・Set・Mapなどのコレクションのスキーマは使っていない。該当しないと推定 |
+| `packages/database`の`drizzle-orm@0.30.10` | high 1（SQL識別子のエスケープ） | テーブル定義のみで使用。動的な識別子は無い |
+
+開発依存を含む全体では critical 8 / high 75 / moderate 61 / low 18。criticalの1件増は2026-12-16公開のvite（GHSA-p4f5-76q4-ffq7、開発サーバー）で、ルートと`packages/testing`のvite 5系が対象。`apps/web`のvite 8.4.4は対象外。開発サーバーをネットワークに公開しないこと。
