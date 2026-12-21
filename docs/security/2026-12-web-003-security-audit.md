@@ -32,7 +32,7 @@
 
 `apps/web`経由のhigh / criticalは0件（moderateの`terser`が残る）。`apps/mobile`・`packages/ui`・`apps/api`の依存ツリーは、更新前のlockfileと比較して同一。
 
-途中のコミット`7fa85a1`は上限なしのoverride（`>=3.3.18`）を含み、`nanoid` 6系がExpoと`wrangler`の依存にも入っていた。後続コミットで修正済み。`7fa85a1`単独ではチェックアウトして使わないこと。
+途中のコミット`7a942b4`は上限なしのoverride（`>=3.3.18`）を含み、`nanoid` 6系がExpoと`wrangler`の依存にも入っていた。後続コミットで修正済み。`7a942b4`単独ではチェックアウトして使わないこと。
 
 ## 4. 残っている指摘（未修正）
 
@@ -55,7 +55,7 @@ High/Criticalが残っているため、リポジトリ全体を「脆弱性な�
 
 | 項目 | 結果 |
 |---|---|
-| `GET /api/v1/access`の`targetUserId`未正規化 | 修正し回帰テストを追加（`522563d`）。存在推測や認可回避は確認されなかった |
+| `GET /api/v1/access`の`targetUserId`未正規化 | 修正し回帰テストを追加（`1b0d817`）。存在推測や認可回避は確認されなかった |
 | 同ルートの監査ログ・キャッシュ | 監査ログは書かない読み取り専用の判定。応答は`Cache-Control: no-store`。サーバー側キャッシュキーは無い |
 | `cors()`が全ルートに無指定で適用 | **未修正**。Bearer認証のためCookie型CSRFには直結しないが、許可Originの限定を推奨 |
 | モック認証の本番到達 | `NODE_ENV`が`development`/`test`以外では404・無効（許可リスト方式）。`next start`の本番ビルドで404を確認。vinext/OpenNext上では未確認 |
