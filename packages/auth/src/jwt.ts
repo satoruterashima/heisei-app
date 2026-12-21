@@ -31,6 +31,13 @@ export type JwksJwtVerifierOptions = {
   jwksUri: string;
   /** Keep the allow-list explicit so an algorithm cannot be selected by a token. */
   allowedAlgorithms?: readonly JwtAlgorithm[];
+  /**
+   * Claim that carries the audience. Some providers put the client id of an access
+   * token in `client_id` and send no `aud`. Defaults to `aud`.
+   */
+  audienceClaim?: 'aud' | 'client_id';
+  /** Claims that must have exactly these values, e.g. `{ token_use: 'access' }`. */
+  requiredClaims?: Readonly<Record<string, string>>;
   cacheMaxAgeMs?: number;
   fetcher?: typeof fetch;
   now?: () => number;
@@ -116,17 +123,19 @@ export class JwksJwtVerifier implements JwtVerifier {
     if (typeof alg !== 'string' || !this.options.allowedAlgorithms.includes(alg as JwtAlgorithm) || typeof kid !== 'string' || !kid || kid.length > 128) {
       throw new JwtVerificationError(undefined, 'header_invalid');
     }
+    const audience = payload[this.config.audienceClaim ?? 'aud'];
     if (
       typeof payload.sub !== 'string' || !payload.sub.trim() ||
-      payload.iss !== this.config.issuer || !isAudience(payload.aud) || !hasAudience(payload.aud, this.config.audience) ||
-      typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)
+      payload.iss !== this.config.issuer || !isAudience(audience) || !hasAudience(audience, this.config.audience) ||
+      typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) ||
+      Object.entries(this.config.requiredClaims ?? {}).some(([name, value]) => payload[name] !== value)
     ) throw new JwtVerificationError(undefined, 'claims_invalid');
 
     const now = this.options.now() / 1000;
     if (payload.exp <= now || (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > now))) {
       throw new JwtVerificationError(undefined, 'claims_time_invalid');
     }
-    for (const field of ['iat'] as const) {
+    for (const field of ['iat', 'auth_time'] as const) {
       if (payload[field] !== undefined && (typeof payload[field] !== 'number' || !Number.isFinite(payload[field]))) {
         throw new JwtVerificationError(undefined, 'claims_time_invalid');
       }
@@ -167,16 +176,20 @@ export class JwksJwtVerifier implements JwtVerifier {
     const nbf = typeof payload.nbf === 'number' ? payload.nbf : undefined;
     const iat = typeof payload.iat === 'number' ? payload.iat : undefined;
     const jti = typeof payload.jti === 'string' ? payload.jti : undefined;
+    const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
     const email = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim().toLowerCase() : undefined;
     return {
       sub: payload.sub,
       iss: payload.iss,
-      aud: payload.aud,
+      aud: audience,
       exp: payload.exp,
       ...(email === undefined ? {} : { email }),
       ...(nbf === undefined ? {} : { nbf }),
       ...(iat === undefined ? {} : { iat }),
       ...(jti === undefined ? {} : { jti }),
+      ...(authTime === undefined ? {} : { authTime }),
+      ...(payload.email_verified === true ? { emailVerified: true } : {}),
+      ...(payload.phone_number_verified === true ? { phoneVerified: true } : {}),
     };
   }
 

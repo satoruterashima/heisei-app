@@ -29,6 +29,10 @@ export type JwtClaims = {
   nbf?: number;
   iat?: number;
   jti?: string;
+  /** When the user last authenticated at the provider (seconds). */
+  authTime?: number;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
 };
 
 export type AuthContext = {
