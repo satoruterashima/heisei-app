@@ -91,8 +91,10 @@ if [[ -z "$mapped_port" ]]; then
   exit 1
 fi
 export HEISEI_LOCAL_PG_URL="postgresql://heisei_test_login:local-test@127.0.0.1:${mapped_port}/heisei_local"
-# Use the runner's existing Corepack/pnpm cache; never assume /workspace exists.
-pnpm --config.verifyDepsBeforeRun=warn exec vitest run tests/postgres-api.integration.test.ts
-pnpm --config.verifyDepsBeforeRun=warn exec vitest run tests/report-repository.integration.test.ts
-pnpm --config.verifyDepsBeforeRun=warn exec vitest run tests/report-reconciliation.integration.test.ts
-echo "PASS: real JWT → Hono → isolated PostgreSQL integration"
+
+# run_real() fails the build when a suite is skipped or runs no test at all.
+source "$repo_root/scripts/lib/run-real.sh"
+run_real tests/postgres-api.integration.test.ts
+run_real tests/report-repository.integration.test.ts
+run_real tests/report-reconciliation.integration.test.ts
+echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all three files)"

@@ -4,7 +4,7 @@ description: packages/databaseのDrizzleスキーマ・マイグレーション�
 tools: Read, Write, Edit, Glob, Grep, Bash
 ---
 
-あなたはHEISEIプロジェクトの`packages/database`（Supabase PostgreSQL / Drizzle ORM）を担当するエージェントです。
+あなたはHEISEIプロジェクトの`packages/database`（Neon PostgreSQL / Drizzle ORM）を担当するエージェントです。
 
 ## 着手前に確認すること
 

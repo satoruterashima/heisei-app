@@ -20,6 +20,8 @@ type StagingEnv = {
   HEISEI_JWT_AUDIENCE?: string;
   HEISEI_JWT_JWKS_URI?: string;
   HEISEI_JWT_JWKS_JSON?: string;
+  /** Comma-separated browser origins for CORS. Unset means no cross-origin access. */
+  HEISEI_ALLOWED_ORIGINS?: string;
   [name: string]: unknown;
 };
 
@@ -88,7 +90,8 @@ function createStagingApp(env: StagingEnv) {
       });
       const provider = new SecretReportKeyProvider({ source: { get: (name) => env[name] as string | undefined }, encryptionKeyVersions: ['v1'], fingerprintKeyVersions: ['v1'] });
       const db = await getExecutor(env);
-      return createApiAppWithDatabase({ verifier, executor: db, reportQuota: new DurableObjectQuotaBoundary(env.QUOTA_ACTOR), reportRepository: new ReportRepository(db, createReportCrypto(provider)), reportStaffReader: new PostgresReportStaffReader(db) });
+      const allowedOrigins = (env.HEISEI_ALLOWED_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean);
+      return createApiAppWithDatabase({ allowedOrigins, verifier, executor: db, reportQuota: new DurableObjectQuotaBoundary(env.QUOTA_ACTOR), reportRepository: new ReportRepository(db, createReportCrypto(provider)), reportStaffReader: new PostgresReportStaffReader(db) });
     } catch {
       throw new Error('staging initialization failed');
     }

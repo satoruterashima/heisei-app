@@ -31,3 +31,10 @@ RequestはJSON、`Content-Type: application/json`、短いrequest idと冪等性
 | 500 | `internal_error` | 内部失敗。秘密・stackは返さない |
 
 JWT検証→actor確定→状態/level/role→block/関係→rate limit→domain/validation→transaction→auditの順に評価する。通報内容は最小保存し、AIや任意SQLへ直接渡さない。停止中は法的窓口と異議申立てだけを明示的に許可する。
+
+## `GET /api/v1/access`の`targetUserId`とCORS（2026-12-22）
+
+- `targetUserId`は省略できる。指定する場合はUUIDを1つだけ。空文字、不正な形式、複数指定は400（`invalid_request`）。大文字小文字は区別しない。
+- 存在しない利用者と、関係の無い利用者は同じ応答になる。ブロック関係がある場合の理由は`blocked`。
+- CORSは、`HEISEI_ALLOWED_ORIGINS`（カンマ区切り）に一致するOriginだけを許可する。`https`のOrigin、またはループバックの`http`のみ有効で、`*`やパス付きの値は無視する。未設定なら許可しない。
+- WebのBFF（サーバー間通信）とネイティブアプリは`Origin`を送らないため影響を受けない。CORSは認可の代わりではない。

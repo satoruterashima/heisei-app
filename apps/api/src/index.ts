@@ -13,6 +13,7 @@ export type DatabaseApiOptions = {
   reportRepository?: ReportRepositoryPort;
   reportQuota?: ReportQuotaBoundary;
   reportStaffReader?: ReportStaffReader;
+  allowedOrigins?: readonly string[];
 };
 
 export type ReportRepositoryPort = Pick<ReportRepository, 'createReport'> & { prepareReconciliationEvidence?: ReportRepository['prepareReconciliationEvidence'] };
@@ -38,12 +39,22 @@ export type ApiOptions = {
   reportQuota?: ReportQuotaBoundary;
   /** Optional local-only metadata reader; it never decrypts or mutates reports. */
   reportStaffReader?: ReportStaffReader;
+  /** Browser origins allowed by CORS. Empty (the default) allows no cross-origin reads. */
+  allowedOrigins?: readonly string[];
 };
 
 export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions) {
   const app = new Hono<{ Variables: AuthVariables }>();
 
-  app.use('*', cors());
+  // CORS only tells browsers who may read responses; authorization stays with
+  // the bearer token and the access policy. Server-to-server callers (the web
+  // BFF) and native clients send no Origin and are unaffected.
+  const allowedOrigins = new Set(((authOrOptions as ApiOptions | undefined)?.allowedOrigins ?? []).filter(isAllowableOrigin));
+  app.use('*', cors({
+    origin: (origin) => (allowedOrigins.has(origin) ? origin : null),
+    allowHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key'],
+    allowMethods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  }));
 
   app.get('/health', (c) => {
     return c.json({
@@ -55,7 +66,7 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
 
   const candidate = authOrOptions as (AuthMiddlewareOptions & ApiOptions) | undefined;
   const legacyAuth = candidate && 'verifier' in candidate
-    && !('auth' in candidate || 'accessPolicy' in candidate || 'loadBlockRelation' in candidate || 'approveRelationship' in candidate || 'approvePrerequisites' in candidate || 'approveScope' in candidate || 'profileStore' in candidate || 'blockStore' in candidate || 'reportRepository' in candidate || 'reportQuota' in candidate || 'reportStaffReader' in candidate);
+    && !('auth' in candidate || 'accessPolicy' in candidate || 'loadBlockRelation' in candidate || 'approveRelationship' in candidate || 'approvePrerequisites' in candidate || 'approveScope' in candidate || 'profileStore' in candidate || 'blockStore' in candidate || 'reportRepository' in candidate || 'reportQuota' in candidate || 'reportStaffReader' in candidate || 'allowedOrigins' in candidate);
   const options: ApiOptions = legacyAuth
     ? { auth: candidate }
     : (candidate && 'verifier' in candidate
@@ -160,9 +171,11 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
       const status = error instanceof RequestTooLarge ? 413 : 400;
       return c.json({ error: { code: 'invalid_request', message: status === 413 ? 'Block request too large' : 'Valid JSON body is required' }, requestId }, status, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     }
-    if (!isStrictBlockBody(body) || body.targetUserId === identity.userId) return c.json({ error: { code: 'validation_failed', message: 'Block target is invalid' }, requestId }, 422, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
+    const actorUserId = normalizeUuid(identity.userId);
+    const targetUserId = isStrictBlockBody(body) ? normalizeUuid(body.targetUserId) : null;
+    if (!actorUserId || !targetUserId || targetUserId === actorUserId) return c.json({ error: { code: 'validation_failed', message: 'Block target is invalid' }, requestId }, 422, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     try {
-      await options.blockStore.blockOwn(identity.userId, body.targetUserId, requestId);
+      await options.blockStore.blockOwn(actorUserId, targetUserId, requestId);
       return c.json({ data: { accepted: true }, requestId }, 202, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     } catch {
       return c.json({ error: { code: 'internal_error', message: 'Block operation failed' }, requestId }, 500, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
@@ -175,10 +188,11 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
     const decision = authorize({ context: { identity, claims }, request: { minimumAuthLevel: 2 } });
     if (!decision.allowed) return c.json({ error: { code: 'forbidden', message: 'Block operation is not allowed' }, requestId }, 403, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     if (!options.blockStore) return c.json({ error: { code: 'service_unavailable', message: 'Block storage is not configured' }, requestId }, 503);
-    const targetUserId = c.req.param('targetUserId');
-    if (!isUuid(targetUserId)) return c.json({ error: { code: 'invalid_request', message: 'Target user id is invalid' }, requestId }, 400, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
+    const actorUserId = normalizeUuid(identity.userId);
+    const targetUserId = normalizeUuid(c.req.param('targetUserId'));
+    if (!actorUserId || !targetUserId) return c.json({ error: { code: 'invalid_request', message: 'Target user id is invalid' }, requestId }, 400, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     try {
-      await options.blockStore.unblockTargetOwn(identity.userId, targetUserId, requestId);
+      await options.blockStore.unblockTargetOwn(actorUserId, targetUserId, requestId);
       return c.json({ data: { accepted: true }, requestId }, 202, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     } catch {
       return c.json({ error: { code: 'internal_error', message: 'Block operation failed' }, requestId }, 500, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
@@ -191,10 +205,11 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
     const decision = authorize({ context: { identity, claims }, request: { minimumAuthLevel: 2 } });
     if (!decision.allowed) return c.json({ error: { code: 'forbidden', message: 'Block operation is not allowed' }, requestId }, 403, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     if (!options.blockStore) return c.json({ error: { code: 'service_unavailable', message: 'Block storage is not configured' }, requestId }, 503);
-    const blockId = c.req.param('id');
-    if (!isUuid(blockId)) return c.json({ error: { code: 'invalid_request', message: 'Block id is invalid' }, requestId }, 400, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
+    const actorUserId = normalizeUuid(identity.userId);
+    const blockId = normalizeUuid(c.req.param('id'));
+    if (!actorUserId || !blockId) return c.json({ error: { code: 'invalid_request', message: 'Block id is invalid' }, requestId }, 400, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     try {
-      await options.blockStore.unblockOwn(identity.userId, blockId, requestId);
+      await options.blockStore.unblockOwn(actorUserId, blockId, requestId);
       return c.json({ data: { accepted: true }, requestId }, 202, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
     } catch {
       return c.json({ error: { code: 'internal_error', message: 'Block operation failed' }, requestId }, 500, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
@@ -286,7 +301,24 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
     if (operationParam && !isAccessOperation(operationParam)) {
       return c.json({ error: { code: 'invalid_request', message: 'Unknown access operation' }, requestId: crypto.randomUUID() }, 400);
     }
-    const targetUserId = c.req.query('targetUserId');
+    // HEISEI-WEB-003 Phase 2 audit: normalize the same way the block mutation routes
+    // do (Issue #38 / SEC-002), for consistency and defense-in-depth. A full re-audit
+    // found this route does NOT currently have an existence oracle of its own --
+    // loadBlockRelation's underlying SQL (blockSql) is EXISTS(...)-based and returns
+    // {false,false} identically for "real, unrelated target" and "nonexistent target"
+    // (no FK-dependent row to leak), and no self-access comparison in
+    // AccessPolicyService uses targetUserId today -- but an unnormalized, unvalidated
+    // targetUserId reaching policy.decide()/loadBlockRelation/approveRelationship as a
+    // raw string is still a latent inconsistency with every other route's input
+    // handling, so it's normalized here rather than left as the one exception.
+    // A present but unusable value is an error, never "no target": treating it as
+    // absent would skip the block and relationship lookups below.
+    const targetValues = c.req.queries('targetUserId') ?? [];
+    const targetUserId = targetValues.length === 1 ? (normalizeUuid(targetValues[0]!) ?? undefined) : undefined;
+    if (targetValues.length > 0 && !targetUserId) {
+      const requestId = crypto.randomUUID();
+      return c.json({ error: { code: 'invalid_request', message: 'Target user id is invalid' }, requestId }, 400, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
+    }
     const authContext = getOptionalAuth(c);
     let blockRelation: AccessPolicyInput['blockRelation'];
     if (targetUserId && authContext && options.loadBlockRelation) {
@@ -328,6 +360,7 @@ export function createApiAppWithDatabase(options: DatabaseApiOptions) {
     reportRepository: options.reportRepository,
     reportQuota: options.reportQuota,
     reportStaffReader: options.reportStaffReader,
+    allowedOrigins: options.allowedOrigins,
   });
 }
 
@@ -421,8 +454,23 @@ async function readLimitedJson(request: Request, maximumBytes: number): Promise<
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer)) as unknown;
 }
 
+/** Exact https origins, or http on a loopback host. Anything else (including "*" and "null") is ignored. */
+function isAllowableOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.origin !== value) return false;
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
 function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(value);
+}
+
+function normalizeUuid(value: string): string | null {
+  return isUuid(value) ? value.toLowerCase() : null;
 }
 
 function isStrictBlockBody(value: unknown): value is { targetUserId: string } {

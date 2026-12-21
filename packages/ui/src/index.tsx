@@ -2,6 +2,8 @@ import React from 'react';
 import { View, StyleSheet, ViewStyle } from 'react-native';
 import { HEISEI_COLORS } from '@heisei/theme';
 
+export * from './CharacterCounter';
+
 export interface CardProps {
   children: React.ReactNode;
   style?: ViewStyle;

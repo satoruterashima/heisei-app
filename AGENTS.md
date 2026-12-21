@@ -204,7 +204,7 @@ README、設計書、仕様書、要件定義書、Issue、ADR、レビュー、
 * DB接続情報
 * GitHub Token
 * Cloudflare API Token
-* Supabase Service Role Key
+* Neon / PostgreSQL接続文字列
 * LINE Channel Secret
 * LINE Channel Access Token
 * Redis接続情報
@@ -557,7 +557,7 @@ package managerは既存プロジェクトに合わせる。
 * Cloudflareへのデプロイ
 * Vercelへのデプロイ
 * Renderへのデプロイ
-* Supabase本番変更
+* Neon本番DB変更
 * LINE公式アカウント設定変更
 * 外部サービスのリソース作成
 * 外部サービスのリソース削除
@@ -736,3 +736,9 @@ AIエージェントのコンテキストを無駄に消費しない。
 * 秘密情報を回答やログへ出力しない
 * AI固有機能へ処理を委譲しても安全ルールを無効化しない
 * 変更内容、検証結果、未実施事項を正直に報告する
+
+## 重量級の処理は順次実行する
+
+- build、型チェック、ブラウザ検証は、原則として1つずつ実行する（2026-12に並列実行でメモリ不足による失敗が起きた）。
+- 起動したプロセスはPID、起動内容、専用プロファイルを記録し、自分が起動したと確認できるものだけを終了する。
+- 物理マウス・キーボードと、CEOが使用中のブラウザは占有しない。

@@ -13,6 +13,12 @@ const claims: JwtClaims = {
 const identity: AuthIdentity = {
   userId: '00000000-0000-4000-8000-000000000001', authLevel: 2, membership: 'free', roles: ['member'], status: 'active',
 };
+// HEISEI-WEB-003 Phase 2: a real UUID, not the bare string 'target' the HTTP-level
+// tests below used before the GET /api/v1/access route started normalizing/validating
+// targetUserId (see apps/api/src/index.ts) -- that route now rejects a non-UUID
+// targetUserId, so these fixtures must look like what the route actually
+// receives in production.
+const targetUserIdFixture = '00000000-0000-4000-8000-000000000002';
 
 describe('AccessPolicyService', () => {
   const service = new AccessPolicyService();
@@ -77,7 +83,7 @@ describe('GET /api/v1/access', () => {
       verifier: { verify: async (token) => token === 'valid' ? claims : { ...claims, sub: 'forged' } },
       identityLoader: { load: async (subject) => subject === claims.sub ? { ...identity, authLevel: 3 } : null },
     });
-    const response = await app.request('/api/v1/access?operation=direct_message&targetUserId=target', { headers: { authorization: 'Bearer valid' } });
+    const response = await app.request(`/api/v1/access?operation=direct_message&targetUserId=${targetUserIdFixture}`, { headers: { authorization: 'Bearer valid' } });
     expect(response.status).toBe(200);
     expect((await response.json()).data.decision).toMatchObject({ allowed: false, reason: 'relationship_unavailable' });
     expect((await app.request('/api/v1/access?operation=post', { headers: { authorization: 'Bearer forged' } })).status).toBe(401);
@@ -118,9 +124,92 @@ describe('GET /api/v1/access', () => {
       approveRelationship: async () => true,
       approvePrerequisites: async () => true,
     });
-    const response = await app.request('/api/v1/access?operation=direct_message&targetUserId=target', { headers: { authorization: `Bearer ${token}` } });
+    const response = await app.request(`/api/v1/access?operation=direct_message&targetUserId=${targetUserIdFixture}`, { headers: { authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200);
     expect((await response.json()).data.decision).toMatchObject({ allowed: true, reason: 'allowed' });
+  });
+
+  it('normalizes a mixed-case targetUserId and rejects a malformed one (HEISEI-WEB-003)', async () => {
+    const seenTargetIds: string[] = [];
+    const app = createApiApp({
+      verifier: { verify: async (token) => token === 'valid' ? { ...claims, sub: claims.sub } : { ...claims, sub: 'forged' } },
+      identityLoader: { load: async (subject) => subject === claims.sub ? { ...identity, authLevel: 3 } : null },
+      loadBlockRelation: async (_actor, target) => {
+        seenTargetIds.push(target);
+        return { blockedByActor: false, blockedByTarget: false };
+      },
+      approveRelationship: async () => true,
+      approvePrerequisites: async () => true,
+    });
+
+    const mixedCase = targetUserIdFixture.replace('a', 'A');
+    const mixedCaseResponse = await app.request(
+      `/api/v1/access?operation=direct_message&targetUserId=${mixedCase}`,
+      { headers: { authorization: 'Bearer valid' } },
+    );
+    expect(mixedCaseResponse.status).toBe(200);
+    expect((await mixedCaseResponse.json()).data.decision).toMatchObject({ allowed: true, reason: 'allowed' });
+    expect(seenTargetIds).toEqual([targetUserIdFixture]); // normalized to lowercase before reaching loadBlockRelation
+
+  });
+
+  const other = '00000000-0000-4000-8000-000000000003';
+  const relationApp = (lookups: string[], blocked: string[] = []) => createApiApp({
+    verifier: { verify: async () => claims },
+    identityLoader: { load: async () => ({ ...identity, authLevel: 3 }) },
+    loadBlockRelation: async (_actor, target) => {
+      lookups.push(target);
+      return { blockedByActor: false, blockedByTarget: blocked.includes(target) };
+    },
+    approveRelationship: async (_actor, target) => target === targetUserIdFixture,
+    approvePrerequisites: async () => true,
+  });
+  const ask = async (target: ReturnType<typeof createApiApp>, query: string) => {
+    const response = await target.request(`/api/v1/access?${query}`, { headers: { authorization: 'Bearer valid' } });
+    return { status: response.status, body: await response.json() };
+  };
+
+  it.each([
+    ['malformed', 'targetUserId=not-a-uuid'],
+    ['empty', 'targetUserId='],
+    ['padded', `targetUserId=%20${other}`],
+    ['repeated', `targetUserId=${targetUserIdFixture}&targetUserId=${other}`],
+    ['repeated identical', `targetUserId=${other}&targetUserId=${other}`],
+  ])('returns 400 for a %s targetUserId without any lookup', async (_name, query) => {
+    const lookups: string[] = [];
+    for (const operation of ['operation=comment&', 'operation=direct_message&', '']) {
+      const result = await ask(relationApp(lookups), `${operation}${query}`);
+      expect(result.status).toBe(400);
+      expect(result.body.error.code).toBe('invalid_request');
+    }
+    expect(lookups).toEqual([]);
+  });
+
+  it('denies a target-based operation when targetUserId is omitted', async () => {
+    const lookups: string[] = [];
+    const result = await ask(relationApp(lookups), 'operation=comment');
+    expect(result.body.data.decision).toMatchObject({ allowed: false, reason: 'relationship_unavailable' });
+    expect(lookups).toEqual([]);
+  });
+
+  it('answers the same for an unknown user as for an unrelated one', async () => {
+    const unknown = '00000000-0000-4000-8000-0000000000ff';
+    const app = relationApp([]);
+    for (const operation of ['comment', 'direct_message']) {
+      const [a, b] = [await ask(app, `operation=${operation}&targetUserId=${unknown}`), await ask(app, `operation=${operation}&targetUserId=${other}`)];
+      expect(a.status).toBe(200);
+      expect(a.body.data).toEqual(b.body.data);
+    }
+  });
+
+  it('denies a blocked target and still consults the block relation for the actor itself', async () => {
+    const lookups: string[] = [];
+    const app = relationApp(lookups, [other, identity.userId]);
+    for (const target of [other, identity.userId]) {
+      const result = await ask(app, `operation=comment&targetUserId=${target}`);
+      expect(result.body.data.decision).toMatchObject({ allowed: false, reason: 'blocked' });
+    }
+    expect(lookups).toEqual([other, identity.userId]);
   });
 
   it('returns all decisions when operation is omitted', async () => {

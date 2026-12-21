@@ -18,8 +18,10 @@ jobs:
       TURBO_TELEMETRY_DISABLED: '1'
       WRANGLER_SEND_METRICS: 'false'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       - name: Activate pinned Corepack and pnpm
@@ -35,6 +37,16 @@ jobs:
         run: pnpm --config.verifyDepsBeforeRun=warn lint
       - name: Unit tests
         run: pnpm --config.verifyDepsBeforeRun=warn test
+      - name: Web BFF contract tests
+        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run test
+      - name: Web production build (Next.js)
+        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build
+      - name: Web production build (vinext, Workers; no deploy)
+        env:
+          APP_ORIGIN: http://127.0.0.1:8787
+        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build:vinext
+      - name: Skipped-test detection self-check
+        run: bash scripts/test-run-real.sh
       - name: Durable Objects runtime tests
         run: pnpm --config.verifyDepsBeforeRun=warn test:do
       - name: PostgreSQL RLS integration (disposable local Docker)
