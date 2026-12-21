@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { ChevronRight, Sparkles } from 'lucide-react';
 
 import { Card } from '@/components/ui/card';
@@ -23,6 +24,13 @@ export default function MenuPage() {
         <Button size="sm" variant="outline">
           編集
         </Button>
+      </Card>
+
+      <Card className="p-0">
+        <Link href="/account" className="flex min-h-11 items-center justify-between px-4 py-3 text-sm font-bold text-heisei-secondary">
+          アカウント・ログイン
+          <ChevronRight size={16} className="text-gray-400" />
+        </Link>
       </Card>
 
       <Card className="bg-heisei-surface-warm">

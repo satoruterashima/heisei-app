@@ -41,11 +41,9 @@ export function Header() {
         </nav>
 
         <div className="flex items-center gap-2">
-          <div
-            className="h-9 w-9 rounded-full bg-heisei-primary/15"
-            aria-label="プロフィール（モック）"
-            role="img"
-          />
+          <Link href="/account" className="flex h-11 w-11 items-center justify-center" aria-label="アカウント">
+            <span className="h-9 w-9 rounded-full bg-heisei-primary/15" aria-hidden />
+          </Link>
         </div>
       </div>
     </header>

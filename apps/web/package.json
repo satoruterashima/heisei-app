@@ -13,6 +13,7 @@
     "preview:vinext": "vite preview"
   },
   "dependencies": {
+    "@heisei/auth": "workspace:*",
     "@heisei/domain": "workspace:*",
     "@heisei/theme": "workspace:*",
     "@heisei/validation": "workspace:*",
@@ -35,6 +36,7 @@
     "autoprefixer": "^10.4.19",
     "cf": "1.2.0",
     "esbuild": "^0.28.1",
+    "miniflare": "5.20261216.0",
     "postcss": "^8.4.38",
     "react-server-dom-webpack": "19.3.1",
     "tailwindcss": "^3.4.3",

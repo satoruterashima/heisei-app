@@ -15,7 +15,7 @@ const nextConfig = {
   // Workspace packages (@heisei/domain, @heisei/theme, @heisei/validation) ship raw
   // TypeScript source (main/types point at ./src/index.ts), so Next must transpile
   // them itself rather than expecting pre-built JS, same as apps/mobile does via Metro.
-  transpilePackages: ['@heisei/domain', '@heisei/theme', '@heisei/validation'],
+  transpilePackages: ['@heisei/auth', '@heisei/domain', '@heisei/theme', '@heisei/validation'],
   // Next.js 16 defaults to Turbopack, which does not read a webpack() function at all
   // (confirmed: Next.js 16 docs state "Turbopack replaces webpack, so webpack() configs
   // are not recognized"). The previous Next 14 / webpack-era fix lived here as a
