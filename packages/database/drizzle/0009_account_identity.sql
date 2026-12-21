@@ -1,0 +1,142 @@
+-- HEISEI-WEB-004-A candidate migration: external identity mapping and phone claims.
+-- Apply only to an isolated local PostgreSQL database after 0000, roles.sql and
+-- 0001. Never apply to production, staging, Supabase or a shared database from
+-- this file. Expand-only: no existing table or row is changed.
+--
+-- Existing profiles keep auth_subject and get no auth_identities row, because
+-- their issuer is not recorded. Backfill them in a separately approved step with
+-- the issuer supplied by an operator. Accounts are never linked by email.
+--
+-- Rollback (loses the mappings and claims created after this migration):
+--   DROP FUNCTION heisei_claim_phone(uuid, jsonb);
+--   DROP FUNCTION heisei_register_account(text, text, boolean);
+--   DROP TABLE phone_claims, auth_identities;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'heisei_registrar') THEN
+    CREATE ROLE heisei_registrar NOLOGIN NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS auth_identities (
+  issuer varchar(255) NOT NULL,
+  subject varchar(255) NOT NULL,
+  user_id uuid NOT NULL REFERENCES profiles(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (issuer, subject),
+  CONSTRAINT auth_identities_user_issuer_unique UNIQUE (user_id, issuer)
+);
+
+-- Only keyed HMAC digests are stored, never phone numbers. A released claim is
+-- kept so that reassignment of a number stays traceable.
+CREATE TABLE IF NOT EXISTS phone_claims (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES profiles(id),
+  key_version varchar(16) NOT NULL,
+  digest char(64) NOT NULL,
+  claimed_at timestamptz NOT NULL DEFAULT now(),
+  released_at timestamptz,
+  CONSTRAINT phone_claims_digest_format CHECK (digest ~ '^[0-9a-f]{64}$')
+);
+CREATE UNIQUE INDEX IF NOT EXISTS phone_claims_active_digest
+  ON phone_claims (key_version, digest) WHERE released_at IS NULL;
+CREATE INDEX IF NOT EXISTS phone_claims_user_id_idx ON phone_claims (user_id);
+
+-- No policies: only the SECURITY DEFINER functions below reach these tables.
+ALTER TABLE auth_identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE phone_claims ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON auth_identities, phone_claims FROM PUBLIC;
+
+-- Idempotent for the same (issuer, subject), including concurrent calls.
+-- The caller passes values only from a verified provider credential.
+CREATE OR REPLACE FUNCTION heisei_register_account(p_issuer text, p_subject text, p_email_verified boolean)
+RETURNS TABLE (account_id uuid, status varchar, created boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE
+  new_id uuid;
+BEGIN
+  IF p_issuer IS NULL OR p_subject IS NULL OR p_email_verified IS NULL
+     OR length(p_issuer) NOT BETWEEN 1 AND 255 OR length(p_subject) NOT BETWEEN 1 AND 255 THEN
+    RAISE EXCEPTION 'invalid_identity' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_issuer || chr(10) || p_subject, 0));
+
+  RETURN QUERY
+    SELECT p.id, p.account_status, false
+    FROM auth_identities i JOIN profiles p ON p.id = i.user_id
+    WHERE i.issuer = p_issuer AND i.subject = p_subject;
+  IF FOUND THEN
+    RETURN;
+  END IF;
+
+  -- The current API still looks accounts up by subject alone, so a subject that
+  -- is already in use (legacy row or another issuer) is refused, not linked.
+  IF EXISTS (SELECT 1 FROM profiles p WHERE p.auth_subject = p_subject) THEN
+    RAISE EXCEPTION 'identity_conflict' USING ERRCODE = 'unique_violation';
+  END IF;
+
+  new_id := gen_random_uuid();
+  INSERT INTO profiles (id, username, display_name, auth_subject, auth_level)
+  VALUES (new_id, 'user_' || replace(new_id::text, '-', ''), '新規ユーザー', p_subject,
+          CASE WHEN p_email_verified THEN 1 ELSE 0 END);
+  INSERT INTO auth_identities (issuer, subject, user_id) VALUES (p_issuer, p_subject, new_id);
+  IF p_email_verified THEN
+    INSERT INTO user_verifications (user_id, kind, status, verified_at, verification_version)
+    VALUES (new_id, 'email_verified', 'verified', now(), '004a');
+  END IF;
+  INSERT INTO audit_logs (actor_user_id, target_user_id, action, rule_version)
+  VALUES (new_id, new_id, 'account.register', '004a');
+
+  RETURN QUERY SELECT p.id, p.account_status, true FROM profiles p WHERE p.id = new_id;
+END $$;
+
+-- p_digests: [{"version": "...", "digest": "..."}], one entry per active HMAC key.
+-- A number held by another account raises unique_violation and stores nothing.
+-- Phone verification is recorded as evidence only: the auth level is not raised,
+-- because level 2 also needs the separate age declaration.
+CREATE OR REPLACE FUNCTION heisei_claim_phone(p_user_id uuid, p_digests jsonb)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE
+  item jsonb;
+BEGIN
+  IF p_user_id IS NULL OR jsonb_typeof(p_digests) IS DISTINCT FROM 'array'
+     OR jsonb_array_length(p_digests) NOT BETWEEN 1 AND 4 THEN
+    RAISE EXCEPTION 'invalid_phone_claim' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- Serialises claims by the same account.
+  PERFORM 1 FROM profiles p WHERE p.id = p_user_id AND p.account_status = 'active' FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'account_not_active' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  FOR item IN SELECT value FROM jsonb_array_elements(p_digests) LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM phone_claims c
+      WHERE c.user_id = p_user_id AND c.released_at IS NULL
+        AND c.key_version = item->>'version' AND c.digest = item->>'digest'
+    ) THEN
+      -- The partial unique index settles concurrent claims of one number.
+      INSERT INTO phone_claims (user_id, key_version, digest)
+      VALUES (p_user_id, item->>'version', item->>'digest');
+    END IF;
+  END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM user_verifications v
+    WHERE v.user_id = p_user_id AND v.kind = 'phone_verified' AND v.status = 'verified'
+  ) THEN
+    INSERT INTO user_verifications (user_id, kind, status, verified_at, verification_version)
+    VALUES (p_user_id, 'phone_verified', 'verified', now(), '004a');
+  END IF;
+END $$;
+
+REVOKE ALL ON FUNCTION heisei_register_account(text, text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION heisei_claim_phone(uuid, jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION heisei_register_account(text, text, boolean) TO heisei_registrar;
+GRANT EXECUTE ON FUNCTION heisei_claim_phone(uuid, jsonb) TO heisei_registrar;

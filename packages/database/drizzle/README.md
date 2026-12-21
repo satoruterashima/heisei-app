@@ -69,3 +69,7 @@ cannot read encrypted columns, decrypt, change report status, dispose,
 disclose, or alter assignments. Assignment mutation is not exposed by the API;
 the database derives visibility from active rows in
 `report_staff_assignments`.
+
+`0009_account_identity.sql` is a HEISEI-WEB-004-A candidate migration (identity
+mapping and phone HMAC claims). It is local-only and not approved for any shared
+database. Rollback statements are in its header.

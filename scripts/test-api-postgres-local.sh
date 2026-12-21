@@ -59,9 +59,12 @@ psql_file < "$repo_root/packages/database/drizzle/0003_report_atomic_boundary_g4
 psql_file < "$repo_root/packages/database/drizzle/0004_report_repository_g4b2.sql" >/dev/null
 psql_file < "$repo_root/packages/database/drizzle/roles.sql" >/dev/null
 psql_file < "$repo_root/packages/database/drizzle/0001_profile_visibility.sql" >/dev/null
+# Applied twice to verify that the candidate migration can be re-run.
+psql_file < "$repo_root/packages/database/drizzle/0009_account_identity.sql" >/dev/null
+psql_file < "$repo_root/packages/database/drizzle/0009_account_identity.sql" >/dev/null
 psql_file <<'SQL' >/dev/null
 CREATE ROLE heisei_test_login LOGIN PASSWORD 'local-test' NOSUPERUSER NOBYPASSRLS;
-GRANT heisei_app, heisei_identity_writer, heisei_profile_writer, heisei_block_writer, heisei_visibility_reader, heisei_report_writer, heisei_report_reconciler TO heisei_test_login;
+GRANT heisei_app, heisei_identity_writer, heisei_profile_writer, heisei_block_writer, heisei_visibility_reader, heisei_report_writer, heisei_report_reconciler, heisei_registrar TO heisei_test_login;
 CREATE ROLE heisei_app_login LOGIN PASSWORD 'local-app' NOSUPERUSER NOBYPASSRLS;
 CREATE ROLE heisei_identity_login LOGIN PASSWORD 'local-identity' NOSUPERUSER NOBYPASSRLS;
 GRANT heisei_app TO heisei_app_login;
@@ -97,4 +100,5 @@ source "$repo_root/scripts/lib/run-real.sh"
 run_real tests/postgres-api.integration.test.ts
 run_real tests/report-repository.integration.test.ts
 run_real tests/report-reconciliation.integration.test.ts
-echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all three files)"
+run_real tests/account-identity.postgres.integration.test.ts
+echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all four files)"
