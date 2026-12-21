@@ -5,7 +5,7 @@
 import { JwksJwtVerifier } from '@heisei/auth/jwt';
 import { AuthProviderError, type AuthProvider, type ExternalAccountState, type ProviderTokens, type RevocationScope, type SignInCredential } from '@heisei/auth/provider';
 
-import type { Account, AccountDirectory } from '../session-service';
+import type { Account, AccountDirectory, AccountStatusPort } from '../session-service';
 
 export const FAKE_ISSUER = 'https://fake-provider.test';
 export const FAKE_AUDIENCE = 'heisei-test';
@@ -14,7 +14,8 @@ const KID = 'fake-key-1';
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
 const json = (value: unknown) => encode(new TextEncoder().encode(JSON.stringify(value)));
 
-export async function createFakeProvider(options: { now?: () => number; revocationScope?: RevocationScope } = {}) {
+export async function createFakeProvider(options: { now?: () => number; revocationScope?: RevocationScope; issuer?: string } = {}) {
+  const issuer = options.issuer ?? FAKE_ISSUER;
   const now = options.now ?? Date.now;
   const pair = await crypto.subtle.generateKey(
     { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
@@ -22,9 +23,9 @@ export async function createFakeProvider(options: { now?: () => number; revocati
   );
   const jwk = { ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: KID, alg: 'RS256' };
   const verifier = new JwksJwtVerifier({
-    issuer: FAKE_ISSUER,
+    issuer,
     audience: FAKE_AUDIENCE,
-    jwksUri: `${FAKE_ISSUER}/jwks`,
+    jwksUri: `${issuer}/jwks`,
     requiredClaims: { token_use: 'id' },
     now,
     fetcher: async () => new Response(JSON.stringify({ keys: [jwk] })),
@@ -33,7 +34,7 @@ export async function createFakeProvider(options: { now?: () => number; revocati
   const issueToken = async (subject: string, claims: Record<string, unknown> = {}) => {
     const seconds = Math.floor(now() / 1000);
     const input = `${json({ alg: 'RS256', kid: KID, typ: 'JWT' })}.${json({
-      iss: FAKE_ISSUER, aud: FAKE_AUDIENCE, sub: subject, token_use: 'id',
+      iss: issuer, aud: FAKE_AUDIENCE, sub: subject, token_use: 'id',
       iat: seconds, auth_time: seconds, exp: seconds + 3600, jti: crypto.randomUUID(), ...claims,
     })}`;
     const signature = await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, pair.privateKey, new TextEncoder().encode(input));
@@ -61,7 +62,7 @@ export async function createFakeProvider(options: { now?: () => number; revocati
       if (claims.authTime === undefined) throw new AuthProviderError('rejected');
       return {
         identity: {
-          issuer: FAKE_ISSUER, subject: claims.sub, authTime: claims.authTime,
+          issuer, subject: claims.sub, authTime: claims.authTime,
           emailVerified: claims.emailVerified === true, phoneVerified: claims.phoneVerified === true,
         },
         tokens: {
@@ -79,7 +80,7 @@ export async function createFakeProvider(options: { now?: () => number; revocati
     async accountState(subject) { return states.get(subject) ?? 'active'; },
   };
 
-  return { provider, issueToken, states, revoked };
+  return { provider, issueToken, states, revoked, verifier };
 }
 
 export function memoryAccounts() {
@@ -96,5 +97,16 @@ export function memoryAccounts() {
     },
     async find(identity) { return byIdentity.get(key(identity)) ?? null; },
   };
-  return { directory, byIdentity };
+  const status: AccountStatusPort = {
+    async setStatus(accountId, next) {
+      for (const account of byIdentity.values()) {
+        if (account.id === accountId) {
+          account.status = next;
+          return true;
+        }
+      }
+      return false;
+    },
+  };
+  return { directory, byIdentity, status };
 }

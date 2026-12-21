@@ -1,6 +1,6 @@
 // In-memory stand-in for the session objects. Tests and local `next dev` only.
 
-import { OneTimeActor, SessionActor, UserSessionsActor, type ActorStorage, type SessionNamespaces } from '../session-core';
+import { OneTimeActor, RateLimitActor, SessionActor, UserSessionsActor, type ActorStorage, type SessionNamespaces } from '../session-core';
 
 export class MemoryStorage implements ActorStorage {
   readonly data = new Map<string, unknown>();
@@ -42,6 +42,7 @@ export function memoryStores(now: () => number = Date.now) {
     session: (key) => actor(`session:${key}`, (storage) => new SessionActor(storage, now)),
     user: (id) => actor(`user:${id}`, (storage) => new UserSessionsActor(storage, now)),
     oneTime: (key) => actor(`once:${key}`, (storage) => new OneTimeActor(storage, now)),
+    rate: (key) => actor(`rate:${key}`, (storage) => new RateLimitActor(storage, now)),
   };
   return { namespaces, storages };
 }

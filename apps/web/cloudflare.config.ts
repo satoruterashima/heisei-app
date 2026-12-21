@@ -31,6 +31,7 @@ export default defineConfig({
       SessionDO: exports.durableObject({ storage: 'sqlite' }),
       UserSessionsDO: exports.durableObject({ storage: 'sqlite' }),
       OneTimeDO: exports.durableObject({ storage: 'sqlite' }),
+      RateLimitDO: exports.durableObject({ storage: 'sqlite' }),
     },
     env: {
       ASSETS: bindings.assets(),

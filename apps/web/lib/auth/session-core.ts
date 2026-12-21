@@ -208,6 +208,31 @@ export class UserSessionsActor {
   }
 }
 
+export type RateDecision = { allowed: boolean; retryAfterMs: number };
+
+/**
+ * Fixed-window counter. It lives in a Durable Object, so the count is shared by
+ * every isolate and survives restarts; an in-process Map would not.
+ */
+export class RateLimitActor {
+  constructor(private readonly storage: ActorStorage, private readonly now: Clock) {}
+
+  async hit(limit: number, windowMs: number): Promise<RateDecision> {
+    const now = this.now();
+    const stored = await this.storage.get<{ start: number; count: number }>('window');
+    const current = stored && stored.start + windowMs > now ? stored : { start: now, count: 0 };
+    const next = { start: current.start, count: current.count + 1 };
+    await this.storage.put('window', next);
+    await this.storage.setAlarm(next.start + windowMs);
+    return next.count <= limit ? { allowed: true, retryAfterMs: 0 } : { allowed: false, retryAfterMs: Math.max(1, next.start + windowMs - now) };
+  }
+
+  /** Counters are removed when their window has ended; an empty object costs nothing. */
+  async alarm(): Promise<void> {
+    await this.storage.deleteAll();
+  }
+}
+
 /** Single-use values: sign-in challenges and already exchanged credentials. */
 export class OneTimeActor {
   constructor(private readonly storage: ActorStorage, private readonly now: Clock) {}
@@ -246,4 +271,5 @@ export interface SessionNamespaces {
   session(key: string): Api<SessionActor>;
   user(accountId: string): Api<UserSessionsActor>;
   oneTime(key: string): Api<OneTimeActor>;
+  rate(key: string): Api<RateLimitActor>;
 }

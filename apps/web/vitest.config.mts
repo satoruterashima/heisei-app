@@ -13,6 +13,10 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',
+    // A stuck local workerd must fail the run, not hang it.
+    testTimeout: 30_000,
+    hookTimeout: 60_000,
+    teardownTimeout: 20_000,
     clearMocks: true,
     restoreMocks: true,
   },

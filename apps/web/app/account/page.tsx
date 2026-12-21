@@ -17,7 +17,7 @@ export default async function AccountPage() {
   const sessionId = (await cookies()).get(sessionCookieName())?.value;
   let session: Authenticated | null;
   try {
-    session = (await (await getSessionService())?.authenticate(sessionId)) ?? null;
+    session = (await (await getSessionService())?.authenticate(sessionId, { touch: false })) ?? null;
   } catch {
     // Fail closed: nothing about the account is shown when it cannot be checked.
     return <p role="alert" className="text-sm text-heisei-secondary">ログイン状態を確認できませんでした。時間をおいて再読み込みしてください。</p>;

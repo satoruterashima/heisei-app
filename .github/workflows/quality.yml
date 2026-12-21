@@ -12,7 +12,7 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       CI: 'true'
       TURBO_TELEMETRY_DISABLED: '1'
@@ -37,8 +37,16 @@ jobs:
         run: pnpm --config.verifyDepsBeforeRun=warn lint
       - name: Unit tests
         run: pnpm --config.verifyDepsBeforeRun=warn test
-      - name: Web BFF contract tests
-        run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run test
+      - name: Web BFF, session and auth tests (none may be skipped)
+        timeout-minutes: 8
+        run: |
+          pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/web-tests.json"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 80 "web tests"
+      - name: Session Durable Objects in real workerd (races, failures, time boundaries)
+        timeout-minutes: 8
+        run: |
+          pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web exec vitest run tests/session-do.runtime.test.ts tests/session-do.races.runtime.test.ts --reporter=json --outputFile="$RUNNER_TEMP/web-do.json"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-do.json" 16 "real-workerd Durable Object tests"
       - name: Web production build (Next.js)
         run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build
       - name: Web production build (vinext, Workers; no deploy)
@@ -51,7 +59,7 @@ jobs:
         run: pnpm --config.verifyDepsBeforeRun=warn test:do
       - name: PostgreSQL RLS integration (disposable local Docker)
         run: bash scripts/test-database-local.sh
-      - name: Real JWT-to-PostgreSQL API integration (disposable Docker)
+      - name: Real JWT-to-PostgreSQL API, migration 0009, RLS and BFF-to-API contract (disposable Docker)
         run: bash scripts/test-api-postgres-local.sh
       - name: Worker bundle (local dry run)
         run: pnpm --config.verifyDepsBeforeRun=warn build:check

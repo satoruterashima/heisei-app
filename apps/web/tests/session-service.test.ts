@@ -18,7 +18,7 @@ async function setup(options: { revocationScope?: RevocationScope; accounts?: Ac
   const memory = memoryStores(now);
   const accounts = memoryAccounts();
   const build = (stores: SessionNamespaces = memory.namespaces) =>
-    new SessionService(stores, fake.provider, options.accounts ?? accounts.directory, config, now);
+    new SessionService(stores, fake.provider, options.accounts ?? accounts.directory, config, now, accounts.status);
   const service = build();
   const signIn = async (mode: 'login' | 'register', subject: string, previous?: string) =>
     service.signIn(mode, { token: await fake.issueToken(subject) }, await service.issueChallenge(), previous);
@@ -171,7 +171,7 @@ describe('expiry and revocation', () => {
     const id = await signIn('register', 'judy');
     const commit = vi.fn();
     await expect(service.withCriticalSession(id, 600, async (auth, assertStillValid) => {
-      await service.suspend(auth.accountId);
+      await service.suspend(auth.accountId, 'test-request');
       await assertStillValid();
       commit();
     })).rejects.toMatchObject({ code: 'session_revoked' });

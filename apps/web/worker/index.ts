@@ -5,9 +5,9 @@ import handler from 'vinext/server/fetch-handler';
 
 import { sessionNamespaces, type NamespaceLike } from './namespaces';
 
-export { OneTimeDO, SessionDO, UserSessionsDO } from './session-objects';
+export { OneTimeDO, RateLimitDO, SessionDO, UserSessionsDO } from './session-objects';
 
-type Context = { exports: Record<'SessionDO' | 'UserSessionsDO' | 'OneTimeDO', NamespaceLike> };
+type Context = { exports: Record<'SessionDO' | 'UserSessionsDO' | 'OneTimeDO' | 'RateLimitDO', NamespaceLike> };
 
 const worker = {
   fetch(request: Request, env: unknown, ctx: Context) {

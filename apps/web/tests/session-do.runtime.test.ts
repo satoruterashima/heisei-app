@@ -21,7 +21,7 @@ let accounts: ReturnType<typeof memoryAccounts>;
 beforeAll(async () => {
   const bundle = await build({
     stdin: {
-      contents: `export { SessionDO, UserSessionsDO, OneTimeDO } from './session-objects';
+      contents: `export { SessionDO, UserSessionsDO, OneTimeDO, RateLimitDO } from './session-objects';
         export default { fetch: () => new Response(null, { status: 404 }) };`,
       resolveDir: fileURLToPath(new URL('../worker', import.meta.url)),
       loader: 'ts',
@@ -32,17 +32,18 @@ beforeAll(async () => {
     external: ['cloudflare:workers'],
   });
   const durableObjects = Object.fromEntries(
-    ['SessionDO', 'UserSessionsDO', 'OneTimeDO'].map((name) => [name, { className: name, useSQLite: true }]),
+    ['SessionDO', 'UserSessionsDO', 'OneTimeDO', 'RateLimitDO'].map((name) => [name, { className: name, useSQLite: true }]),
   );
   mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-12-20', durableObjects }));
   const bindings = {
     SessionDO: await mf.getDurableObjectNamespace('SessionDO'),
     UserSessionsDO: await mf.getDurableObjectNamespace('UserSessionsDO'),
     OneTimeDO: await mf.getDurableObjectNamespace('OneTimeDO'),
-  } as unknown as Record<'SessionDO' | 'UserSessionsDO' | 'OneTimeDO', NamespaceLike>;
+    RateLimitDO: await mf.getDurableObjectNamespace('RateLimitDO'),
+  } as unknown as Record<'SessionDO' | 'UserSessionsDO' | 'OneTimeDO' | 'RateLimitDO', NamespaceLike>;
   fake = await createFakeProvider();
   accounts = memoryAccounts();
-  service = new SessionService(sessionNamespaces(bindings), fake.provider, accounts.directory, config);
+  service = new SessionService(sessionNamespaces(bindings), fake.provider, accounts.directory, config, Date.now, accounts.status);
 }, 60_000);
 
 afterAll(async () => {
@@ -90,7 +91,7 @@ describe('session Durable Objects on local workerd', () => {
       const challenge = await service.issueChallenge();
       const [signIn] = await Promise.allSettled([
         service.signIn('login', { token }, challenge),
-        service.suspend(accountId),
+        service.suspend(accountId, 'do-race'),
       ]);
       if (signIn.status === 'fulfilled') expect(await service.authenticate(signIn.value)).toBeNull();
       expect(await service.authenticate(holder)).toBeNull();

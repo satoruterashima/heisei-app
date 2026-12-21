@@ -3,7 +3,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 
-import { OneTimeActor, SessionActor, UserSessionsActor, type ActorStorage, type RefreshedTokens, type SessionInput } from '../lib/auth/session-core';
+import { OneTimeActor, RateLimitActor, SessionActor, UserSessionsActor, type ActorStorage, type RefreshedTokens, type SessionInput } from '../lib/auth/session-core';
 
 function actorStorage(state: DurableObjectState): ActorStorage {
   const { storage } = state;
@@ -44,5 +44,12 @@ export class OneTimeDO extends DurableObject {
   issue(ttlMs: number) { return this.actor.issue(ttlMs); }
   consume() { return this.actor.consume(); }
   claim(until: number) { return this.actor.claim(until); }
+  alarm() { return this.actor.alarm(); }
+}
+
+export class RateLimitDO extends DurableObject {
+  private readonly actor = new RateLimitActor(actorStorage(this.ctx), Date.now);
+
+  hit(limit: number, windowMs: number) { return this.actor.hit(limit, windowMs); }
   alarm() { return this.actor.alarm(); }
 }

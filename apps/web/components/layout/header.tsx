@@ -1,7 +1,6 @@
 'use client';
 
 import Link from 'next/link';
-import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 
 import { cn } from '@/lib/utils';
@@ -17,7 +16,8 @@ export function Header() {
     <header className="sticky top-0 z-40 border-b border-[#E5E7EB] bg-white/95 backdrop-blur supports-[backdrop-filter]:bg-white/80">
       <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4">
         <Link href="/" className="flex items-center gap-2" aria-label="HEISEI ホーム">
-          <Image src="/icons/icon-192.png" alt="" width={32} height={32} className="rounded-md" priority />
+          {/* A plain img: next/image writes an inline style attribute, which the CSP (style-src 'self') refuses. */}
+          <img src="/icons/icon-192.png" alt="" width={32} height={32} className="rounded-md" />
           <span className="text-lg font-bold text-heisei-primary">HEISEI</span>
         </Link>
 

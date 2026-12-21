@@ -11,7 +11,7 @@ export async function GET(request: NextRequest) {
   }
   return handleRead(async (service) => {
     const sessionId = readSessionId(request);
-    const session = await service.authenticate(sessionId);
+    const session = await service.authenticate(sessionId, { touch: false });
     return reply({
       data: {
         available: service.available,

@@ -10,5 +10,5 @@ export async function POST(request: NextRequest) {
     const response = reply({ data: { challenge } });
     response.cookies.set(CHALLENGE_COOKIE_NAME, challenge, cookieAttributes(service.config.challengeMs / 1000));
     return response;
-  });
+  }, 'challenge');
 }

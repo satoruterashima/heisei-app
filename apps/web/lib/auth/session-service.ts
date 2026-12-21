@@ -4,16 +4,31 @@
 
 import { AuthProviderError, type AuthProvider, type ExternalIdentity, type ProviderSession, type SignInCredential } from '@heisei/auth/provider';
 
+import { RATE_POLICY, type RateScope } from './rate-limit';
 import type { SessionNamespaces, SessionView } from './session-core';
 
 export type Account = { id: string; status: 'active' | 'ai_suspended' | 'suspended' | 'banned' };
 
 /** Maps an external identity to a HEISEI account. Never matches by email address. */
 export interface AccountDirectory {
-  /** Idempotent for the same issuer and subject. */
-  register(identity: ExternalIdentity): Promise<Account>;
-  find(identity: ExternalIdentity): Promise<Account | null>;
+  /**
+   * Idempotent for the same issuer and subject. `token` is the provider token the
+   * identity was verified from; a remote directory must verify it again.
+   */
+  register(identity: ExternalIdentity, token: string): Promise<Account>;
+  find(identity: ExternalIdentity, token: string): Promise<Account | null>;
 }
+
+/**
+ * The database is the source of truth for an account's status. The session
+ * objects only carry that decision to this side; they never decide it.
+ */
+export interface AccountStatusPort {
+  /** Writes the status in the database. False when the account does not exist. */
+  setStatus(accountId: string, status: Account['status'], requestId: string): Promise<boolean>;
+}
+
+export type PropagationResult = 'complete' | 'pending';
 
 export type SessionConfig = {
   idleMs: number;
@@ -25,10 +40,10 @@ export type SessionConfig = {
 
 export type AuthErrorCode =
   | 'challenge_invalid' | 'credential_rejected' | 'credential_replayed' | 'reauthentication_required'
-  | 'not_registered' | 'account_not_active' | 'session_revoked' | 'unauthenticated' | 'provider_unavailable' | 'busy';
+  | 'not_registered' | 'account_not_active' | 'session_revoked' | 'unauthenticated' | 'provider_unavailable' | 'busy' | 'rate_limited';
 
 export class AuthError extends Error {
-  constructor(readonly code: AuthErrorCode) {
+  constructor(readonly code: AuthErrorCode, readonly retryAfterSeconds?: number) {
     super(code);
     this.name = 'AuthError';
   }
@@ -56,6 +71,8 @@ export class SessionService {
     private readonly accounts: AccountDirectory | null,
     readonly config: SessionConfig,
     private readonly now: () => number = Date.now,
+    private readonly accountStatus: AccountStatusPort | null = null,
+    private readonly retries = 3,
   ) {}
 
   get available(): boolean {
@@ -89,7 +106,7 @@ export class SessionService {
       throw new AuthError('account_not_active');
     }
 
-    const account = mode === 'register' ? await accounts.register(identity) : await accounts.find(identity);
+    const account = mode === 'register' ? await accounts.register(identity, tokens.upstreamToken) : await accounts.find(identity, tokens.upstreamToken);
     if (!account) throw new AuthError('not_registered');
     if (account.status !== 'active') throw new AuthError('account_not_active');
 
@@ -124,8 +141,13 @@ export class SessionService {
     return sessionId;
   }
 
-  /** Checks expiry and generation on every call. */
-  async authenticate(sessionId: string | undefined): Promise<Authenticated | null> {
+  /**
+   * Checks expiry and generation on every call. The idle deadline moves only when
+   * `touch` is true (the default), which is for a user's authenticated operation.
+   * Status polling and token refresh pass `touch: false`; neither ever moves the
+   * absolute deadline or the authentication time.
+   */
+  async authenticate(sessionId: string | undefined, options: { touch?: boolean } = {}): Promise<Authenticated | null> {
     if (!sessionId || !SESSION_ID.test(sessionId)) return null;
     const sessionKey = await digest(sessionId);
     const session = this.stores.session(sessionKey);
@@ -136,13 +158,13 @@ export class SessionService {
       await session.destroy();
       return null;
     }
-    await session.touch();
+    if (options.touch !== false) await session.touch();
     return { ...view, sessionKey };
   }
 
   /** A valid upstream token for server-side calls, refreshing it when needed. */
   async upstreamToken(sessionId: string): Promise<string> {
-    const auth = await this.authenticate(sessionId);
+    const auth = await this.authenticate(sessionId, { touch: false });
     if (!auth) throw new AuthError('unauthenticated');
     const session = this.stores.session(auth.sessionKey);
     const start = await session.beginRefresh();
@@ -154,6 +176,8 @@ export class SessionService {
     }
     let tokens;
     try {
+      // A per-session budget for provider calls, so a stuck client cannot hammer the provider.
+      await this.rateLimit('refresh', auth.sessionKey);
       tokens = await this.provider.refresh(start.refreshSecret);
     } catch (error) {
       if (error instanceof AuthProviderError && error.failure === 'rejected') {
@@ -161,6 +185,7 @@ export class SessionService {
         throw new AuthError('unauthenticated');
       }
       await session.abortRefresh(start.ticket);
+      if (error instanceof AuthError) throw error;
       throw new AuthError('provider_unavailable');
     }
     const applied = await session.completeRefresh(start.ticket, {
@@ -169,8 +194,22 @@ export class SessionService {
       ...(tokens.refreshSecret ? { refreshSecret: tokens.refreshSecret } : {}),
     });
     // Revocation may have happened while the provider was answering.
-    if (!applied || !(await this.authenticate(sessionId))) throw new AuthError('unauthenticated');
+    if (!applied || !(await this.authenticate(sessionId, { touch: false }))) throw new AuthError('unauthenticated');
     return tokens.upstreamToken;
+  }
+
+  /**
+   * Counts one attempt against the per-caller and the global budget of a scope.
+   * If the limiter itself fails the error propagates and the request is refused:
+   * nothing here lets a request through because the counter was unreachable.
+   */
+  async rateLimit(scope: RateScope, caller: string): Promise<void> {
+    const policy = RATE_POLICY[scope];
+    const keys = [[`${scope}:caller:${await digest(caller)}`, policy.perCaller] as const, ...(policy.global ? [[`${scope}:global`, policy.global] as const] : [])];
+    for (const [key, limit] of keys) {
+      const decision = await this.stores.rate(key).hit(limit, policy.windowMs);
+      if (!decision.allowed) throw new AuthError('rate_limited', Math.ceil(decision.retryAfterMs / 1000));
+    }
   }
 
   /** Ends this HEISEI session only. Safe to repeat. */
@@ -194,8 +233,36 @@ export class SessionService {
     await this.cleanUp(await this.stores.user(auth.accountId).revokeAll());
   }
 
-  async suspend(accountId: string): Promise<void> {
-    await this.cleanUp(await this.stores.user(accountId).setDisabled(true));
+  /**
+   * Suspends in two steps: the database first (the decision), then the session
+   * objects (carrying it out). A failure of the second step does not undo the
+   * first. It returns 'pending', and repeating the call finishes it; until then
+   * the API still refuses the account, because it reads the status from the database.
+   */
+  async suspend(accountId: string, requestId: string): Promise<PropagationResult> {
+    return this.changeStatus(accountId, 'suspended', requestId);
+  }
+
+  /**
+   * Lifting a suspension also ends every older session: the generation moves on,
+   * so a session from before the suspension cannot come back.
+   */
+  async reinstate(accountId: string, requestId: string): Promise<PropagationResult> {
+    return this.changeStatus(accountId, 'active', requestId);
+  }
+
+  private async changeStatus(accountId: string, status: Account['status'], requestId: string): Promise<PropagationResult> {
+    if (!this.accountStatus) throw new AuthError('provider_unavailable');
+    if (!(await this.accountStatus.setStatus(accountId, status, requestId))) throw new AuthError('not_registered');
+    for (let attempt = 0; attempt < this.retries; attempt += 1) {
+      try {
+        await this.cleanUp(await this.stores.user(accountId).setDisabled(status !== 'active'));
+        return 'complete';
+      } catch {
+        // The database already holds the decision. Try again, then report it as pending.
+      }
+    }
+    return 'pending';
   }
 
   /**
