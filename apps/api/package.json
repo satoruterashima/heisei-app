@@ -11,7 +11,7 @@
     "@heisei/database": "workspace:*",
     "@heisei/domain": "workspace:*",
     "@heisei/validation": "workspace:*",
-    "hono": "^4.4.0"
+    "hono": "^4.13.16"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20240529.0",

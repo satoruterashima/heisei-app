@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
+  drizzle-kit@0.20>hono: 4.13.27
   postcss@8.5>nanoid: ~3.3.18
   postcss@8.5>source-map-js: ~1.2.2
   '@types/react-native>@types/react': 18.2.79
@@ -34,8 +35,8 @@ importers:
         specifier: 9.39.1
         version: 9.39.1(jiti@1.21.7)(supports-color@8.1.1)
       hono:
-        specifier: ^4.4.0
-        version: 4.13.1
+        specifier: ^4.13.16
+        version: 4.13.27
       supports-color:
         specifier: 8.1.1
         version: 8.1.1
@@ -67,8 +68,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/validation
       hono:
-        specifier: ^4.4.0
-        version: 4.13.1
+        specifier: ^4.13.16
+        version: 4.13.27
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20240529.0
@@ -214,8 +215,8 @@ importers:
   packages/api-client:
     dependencies:
       hono:
-        specifier: ^4.4.0
-        version: 4.13.1
+        specifier: ^4.13.16
+        version: 4.13.27
     devDependencies:
       typescript:
         specifier: ^5.4.5
@@ -224,8 +225,8 @@ importers:
   packages/auth:
     dependencies:
       hono:
-        specifier: ^4.4.0
-        version: 4.13.1
+        specifier: ^4.13.16
+        version: 4.13.27
     devDependencies:
       typescript:
         specifier: ^5.4.5
@@ -5017,8 +5018,8 @@ packages:
     resolution: {integrity: sha512-Ox1pJVrDCyGHMG9CFg1tmrRUMRPRsAWYc/PinY0XzJU4K7y7vjNoLKIQ7BR5UJMCxNN8EM1MNDmHWA/B3aZUuw==}
     engines: {node: '>=6'}
 
-  hono@4.13.1:
-    resolution: {integrity: sha512-kdJoFVv2xmayw6cY09H7AbMJMt8Jn5jdlEdXsP7AGBdF2DIptVlKlOLKXP41yPip4/a3yQPv9gVcJYI8YY04dw==}
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   hosted-git-info@3.0.8:
@@ -9783,13 +9784,13 @@ snapshots:
     dependencies:
       '@hapi/hoek': 9.3.0
 
-  '@hono/node-server@1.19.17(hono@4.13.1)':
+  '@hono/node-server@1.19.17(hono@4.13.27)':
     dependencies:
-      hono: 4.13.1
+      hono: 4.13.27
 
-  '@hono/zod-validator@0.2.2(hono@4.13.1)(zod@3.25.76)':
+  '@hono/zod-validator@0.2.2(hono@4.13.27)(zod@3.25.76)':
     dependencies:
-      hono: 4.13.1
+      hono: 4.13.27
       zod: 3.25.76
 
   '@humanfs/core@0.19.2':
@@ -12054,8 +12055,8 @@ snapshots:
   drizzle-kit@0.20.18(supports-color@8.1.1):
     dependencies:
       '@esbuild-kit/esm-loader': 2.6.5
-      '@hono/node-server': 1.19.17(hono@4.13.1)
-      '@hono/zod-validator': 0.2.2(hono@4.13.1)(zod@3.25.76)
+      '@hono/node-server': 1.19.17(hono@4.13.27)
+      '@hono/zod-validator': 0.2.2(hono@4.13.27)(zod@3.25.76)
       camelcase: 7.0.1
       chalk: 5.6.2
       commander: 9.5.0
@@ -12064,7 +12065,7 @@ snapshots:
       esbuild-register: 3.6.0(esbuild@0.19.12)(supports-color@8.1.1)
       glob: 8.1.0
       hanji: 0.0.5
-      hono: 4.13.1
+      hono: 4.13.27
       json-diff: 0.9.0
       minimatch: 7.4.9
       semver: 7.8.5
@@ -12980,7 +12981,7 @@ snapshots:
 
   hex-rgb@4.3.0: {}
 
-  hono@4.13.1: {}
+  hono@4.13.27: {}
 
   hosted-git-info@3.0.8:
     dependencies:

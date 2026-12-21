@@ -19,6 +19,8 @@ allowBuilds:
 # purpose: Expo (apps/mobile) uses postcss 8.4.x and must not be changed, and the
 # ranges are bounded so a new major (nanoid 6) can never be pulled in.
 overrides:
+  # drizzle-kit (dev tool) would otherwise keep an older hono alive as a peer.
+  "drizzle-kit@0.20>hono": "4.13.27"
   "postcss@8.5>nanoid": "~3.3.18"
   "postcss@8.5>source-map-js": "~1.2.2"
   # @types/react-native asks for "@types/react": "*", which would drift to the web
