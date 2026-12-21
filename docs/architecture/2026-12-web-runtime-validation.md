@@ -111,3 +111,5 @@ vinext 1.4.9を`apps/web`に導入した状態（[ADR-0004](../adr/0004-vinext-c
 | `vite dev`でのログイン→BFF 200→ログアウト後は未認証、Cookieの`HttpOnly`/`SameSite=Strict` | PASS |
 | Durable Object binding（一時的な検証用DOを追加して確認し、削除） | PASS |
 | HTTPS上の`Secure`属性、実デプロイ | NOT RUN |
+
+2026-12-22: 最終の依存バージョンで再確認した。本番相当previewは30/30、一時的な検証用Durable Objectを加えた構成は31/31、`vite dev`のログイン経路も成功。

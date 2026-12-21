@@ -36,6 +36,8 @@
 
 ## 4. 残っている指摘（未修正）
 
+2026-12-11時点の記録。最新の状態は7章。
+
 監査全体: critical 7 / high 75 / moderate 57 / low 18（同一パッケージの複数経路を含む）。
 
 | 経路 | 主な内容 | 影響の見立て | 必要な対応 |
@@ -70,3 +72,28 @@ High/Criticalが残っているため、リポジトリ全体を「脆弱性な�
 | `packages/database`の`drizzle-orm@0.30.10` | high 1（SQL識別子のエスケープ） | テーブル定義のみで使用。動的な識別子は無い |
 
 開発依存を含む全体では critical 8 / high 75 / moderate 61 / low 18。criticalの1件増は2026-12-16公開のvite（GHSA-p4f5-76q4-ffq7、開発サーバー）で、ルートと`packages/testing`のvite 5系が対象。`apps/web`のvite 8.4.4は対象外。開発サーバーをネットワークに公開しないこと。
+
+## 7. 対応後の状態（2026-12-22、HEISEI-WEB-003-R1）
+
+### 7.1 対応したもの
+
+| 対象 | 対応 |
+|---|---|
+| `hono`（moderate / low） | 4.13.27へ更新。監査の指摘は0件。`drizzle-kit`経由で残る旧版は、対象を限定したoverrideで同じ版にした |
+| `cors()`の無指定適用（5章） | 許可Originの一覧方式に変更。未設定なら他Originからの読み取りを許可しない。Credentialは使わない |
+| `GET /api/v1/access`の不正な`targetUserId` | 未指定扱いをやめ、400にした（空文字、複数指定を含む） |
+
+### 7.2 残っているHigh / Critical（`pnpm audit --prod`）
+
+| 対象 | 用途 | 到達性（コード検索と依存経路の確認。実行時の検証はしていない） | 本番公開ブロッカー | 対応計画 |
+|---|---|---|---|---|
+| `zod@3.25.76`（GHSA-mrhx-c7xc-m3w5、high） | `apps/api`の実行時（`packages/validation`） | 発生条件は長さ制限の無い配列スキーマ。zodを読み込むのは`packages/validation`だけで、配列スキーマは無い。該当しないと判定 | 条件付き。配列スキーマを追加する前にzod 4へ移行する | WEB-004以降でzod 4へ移行 |
+| `drizzle-orm@0.30.10`（GHSA-gpj5-g38j-94v9、high） | `apps/api`の依存（`packages/database`） | 発生条件は外部入力を識別子・別名にすること。使用は`schema.ts`の定義だけで、クエリは`pg`に固定のSQLと値の引数で発行している。該当しないと判定 | 条件付き。drizzleのクエリを使う前に0.45.2以上へ更新する | 0.45系への更新とmigration差分の確認 |
+| `vite@5`、`vitest@1`、`tinypool`（critical / high） | 開発（`packages/testing`、ルート） | 開発・テストのみ。本番の成果物に含まれない | 非該当 | vitest 4系へ更新（`@cloudflare/vitest-pool-workers`の移行を伴う） |
+| `tar`、`cross-spawn`ほか（critical / high） | `apps/mobile`（Expo） | 主に開発用CLIの依存。今回の修正対象外 | **モバイル公開の前に解消が必要** | Expo SDK更新を別Issueで実施 |
+
+本番Web（`apps/web`）のhigh / criticalは0件。本番Web/APIで、該当すると判定したHigh / Criticalは無い。
+
+全依存では critical 8 / high 75 / moderate 52 / low 17。開発用の`wrangler@3`にもhighがあり、更新は別Issueとする。開発サーバーはネットワークに公開しない。
+
+Next.js、React、vinext、Vite、Wrangler 3.114.17は、2026-12-22時点のGitHub Advisory Databaseで該当0件（`wrangler@3.77.0`はhigh 2件、開発用）。

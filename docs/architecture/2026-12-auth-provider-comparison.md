@@ -94,3 +94,62 @@ MAU費用はいずれも無料枠内。SMSはFirebaseで約$30〜120、SNS経由
 先に決めるべき点は「利用者情報を国内に保存する必要があるか」。
 
 出典: [Identity Platform料金](https://cloud.google.com/identity-platform/pricing)、[Cognito料金](https://aws.amazon.com/cognito/pricing)、[Auth0料金](https://auth0.com/pricing)、[Clerk料金](https://clerk.com/pricing)、[Auth0のハッシュ出力](https://auth0.com/docs/manage-users/user-migration/export-password-hashes-and-mfa-secrets)、[ClerkのCognito移行ガイド](https://clerk.com/docs/guides/development/migrating/cognito)
+
+## 7. 公式ページ確認と判断用の比較（2026-12-22追記）
+
+6章の値より本章を優先する。公式ページを2026-12-22に確認した。「未確認」は公式の記載を確認できなかった値。契約・登録・SMS送信はしていない。
+
+### 7.1 月額のMAU費用（USD、税抜きかどうかは各社ほぼ記載なし）
+
+| MAU | Identity Platform | Cognito Essentials（Lite） | Auth0（B2C Essentials） | Supabase Auth |
+|---|---|---|---|---|
+| 100 | 0 | 0 | 0 | 0（Free）/ 25（Pro） |
+| 1,000 | 0 | 0 | 0 | 0 / 25 |
+| 10,000 | 0 | 0 | 0 | 0 / 25 |
+| 50,000 | 0 | 600（220） | 3,500 | 0 / 25 |
+| 100,000 | 275 | 1,350（495） | 要問合せ | 25 |
+
+- 無料枠: Identity Platform 50,000、Cognito 10,000、Auth0 25,000、Supabase Free 50,000。
+- SupabaseのFreeは1週間の無操作で停止するため、本番はProを想定する。Computeは別料金（Proは月10ドル分の付与あり）。
+- 追加費用: Cognitoの高度なセキュリティ機能、Auth0の有料アドオン、SupabaseのAdvanced MFA (Phone)（月75ドル、MFAを使う場合）。
+
+### 7.2 日本向けSMSの月額（USD）
+
+| 通数 / 月 | Identity Platform（$0.04） | Cognito＋SNS（$0.07451、第三者記事） | Auth0 | Supabase Auth |
+|---|---|---|---|---|
+| 100 | 0 | 約7 | 未確認 | 送信事業者の料金 |
+| 1,000 | 約28 | 約75 | 未確認 | 同上 |
+| 10,000 | 約388 | 約745 | 未確認 | 同上 |
+
+- Identity Platformは1日10通まで無料。表は毎日均等に送った場合。
+- Supabaseの電話認証は外部事業者（Twilio、Vonage、MessageBirdなど）を別途契約する。
+- 日本語のSMSは複数パートに分かれ、通数分より高くなることがある。
+- 円換算の目安は1ドル150円の仮定（実勢レートは未確認）。海外事業者の請求には為替変動と消費税がかかり得る。
+
+### 7.3 保存地域・移行・対策
+
+| 観点 | Identity Platform / Firebase Auth | Cognito | Auth0 | Supabase Auth |
+|---|---|---|---|---|
+| 保存・処理地域 | **米国のみ**（Firebaseの公式記載） | 料金ページに記載なし。東京リージョンの利用可否と処理範囲は要確認 | 料金ページに記載なし | 東京を選べる（主データ）。SMS・ログなど地域外処理の範囲は記載なし。後から変更不可 |
+| JWT / JWKS | RS256 | RS256 | RS256が選べる | 非対称鍵はES256が既定になり得る（要確認） |
+| `packages/auth`（RS256のみ受付） | claim確認のうえ利用可の見込み | 同左 | 同左 | RS256鍵の設定かES256対応が必要になり得る |
+| Workers | JWKS検証のため利用可の見込み | 同左 | 同左 | 同左 |
+| Expo | 電話認証はネイティブモジュール（開発ビルド）が必要になり得る | SDKあり | SDKあり | SDKあり |
+| アカウント削除 | 削除要求後、180日以内にバックアップからも消去 | 未確認 | 未確認 | 未確認 |
+| 利用者データの取得 | 可（`auth:export`、独自scrypt） | ハッシュは取得不可 | サポート申請 | DBにあるため取得できる見込み |
+| SMS費用攻撃の対策 | 送信先の国の許可リスト | 追加の保護機能（SMS攻撃の明記なし） | 総当たり対策など（SMSの明記なし） | 回数制限とCAPTCHA |
+
+Workers、Expo、アカウント復旧、JWT方式は一般的な製品知識を含み、選定後に試験で確認する。どの製品でも、送信先を日本に限定し、回数制限と予算アラートを設定する。年齢確認はこれらに含まれず、別に調達する。
+
+### 7.4 国内保存の要件とCEO判断
+
+`資料/V2/`の4文書を「国内・リージョン・所在・越境・海外・保存場所・データセンター」で検索した範囲では、利用者情報の国内保存を求める記述はなかった。要件の有無はCEOの判断事項。
+
+| 前提 | 第一候補 | 理由 |
+|---|---|---|
+| 国内保存を必須にしない | Identity Platform | 無料枠が大きく、日本向けSMSが公式に$0.04 |
+| 主データを国内に置きたい | Cognito（東京）またはSupabase Auth（東京） | Identity Platformは米国のみ。どちらも国内で全処理が完結する保証は確認していない |
+
+Supabase Authを使う場合は、DBのNeonとは別にSupabaseのプロジェクトを持つことになる。
+
+出典（追加）: [Firebaseのプライバシー](https://firebase.google.com/support/privacy)、[Supabase料金](https://supabase.com/pricing)、[Supabaseのリージョン](https://supabase.com/docs/guides/platform/regions)、[Supabaseの電話認証](https://supabase.com/docs/guides/auth/phone-login)、[AWSのSMS料金を扱う記事](https://dev.classmethod.jp/articles/aws-end-user-messaging-sms-japanese-message-parts-pricing/)
