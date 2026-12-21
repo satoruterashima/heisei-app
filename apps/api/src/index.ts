@@ -13,6 +13,7 @@ export type DatabaseApiOptions = {
   reportRepository?: ReportRepositoryPort;
   reportQuota?: ReportQuotaBoundary;
   reportStaffReader?: ReportStaffReader;
+  allowedOrigins?: readonly string[];
 };
 
 export type ReportRepositoryPort = Pick<ReportRepository, 'createReport'> & { prepareReconciliationEvidence?: ReportRepository['prepareReconciliationEvidence'] };
@@ -38,12 +39,22 @@ export type ApiOptions = {
   reportQuota?: ReportQuotaBoundary;
   /** Optional local-only metadata reader; it never decrypts or mutates reports. */
   reportStaffReader?: ReportStaffReader;
+  /** Browser origins allowed by CORS. Empty (the default) allows no cross-origin reads. */
+  allowedOrigins?: readonly string[];
 };
 
 export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions) {
   const app = new Hono<{ Variables: AuthVariables }>();
 
-  app.use('*', cors());
+  // CORS only tells browsers who may read responses; authorization stays with
+  // the bearer token and the access policy. Server-to-server callers (the web
+  // BFF) and native clients send no Origin and are unaffected.
+  const allowedOrigins = new Set(((authOrOptions as ApiOptions | undefined)?.allowedOrigins ?? []).filter(isAllowableOrigin));
+  app.use('*', cors({
+    origin: (origin) => (allowedOrigins.has(origin) ? origin : null),
+    allowHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key'],
+    allowMethods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  }));
 
   app.get('/health', (c) => {
     return c.json({
@@ -55,7 +66,7 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
 
   const candidate = authOrOptions as (AuthMiddlewareOptions & ApiOptions) | undefined;
   const legacyAuth = candidate && 'verifier' in candidate
-    && !('auth' in candidate || 'accessPolicy' in candidate || 'loadBlockRelation' in candidate || 'approveRelationship' in candidate || 'approvePrerequisites' in candidate || 'approveScope' in candidate || 'profileStore' in candidate || 'blockStore' in candidate || 'reportRepository' in candidate || 'reportQuota' in candidate || 'reportStaffReader' in candidate);
+    && !('auth' in candidate || 'accessPolicy' in candidate || 'loadBlockRelation' in candidate || 'approveRelationship' in candidate || 'approvePrerequisites' in candidate || 'approveScope' in candidate || 'profileStore' in candidate || 'blockStore' in candidate || 'reportRepository' in candidate || 'reportQuota' in candidate || 'reportStaffReader' in candidate || 'allowedOrigins' in candidate);
   const options: ApiOptions = legacyAuth
     ? { auth: candidate }
     : (candidate && 'verifier' in candidate
@@ -300,8 +311,14 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
     // targetUserId reaching policy.decide()/loadBlockRelation/approveRelationship as a
     // raw string is still a latent inconsistency with every other route's input
     // handling, so it's normalized here rather than left as the one exception.
-    const targetUserIdRaw = c.req.query('targetUserId');
-    const targetUserId = targetUserIdRaw ? (normalizeUuid(targetUserIdRaw) ?? undefined) : undefined;
+    // A present but unusable value is an error, never "no target": treating it as
+    // absent would skip the block and relationship lookups below.
+    const targetValues = c.req.queries('targetUserId') ?? [];
+    const targetUserId = targetValues.length === 1 ? (normalizeUuid(targetValues[0]!) ?? undefined) : undefined;
+    if (targetValues.length > 0 && !targetUserId) {
+      const requestId = crypto.randomUUID();
+      return c.json({ error: { code: 'invalid_request', message: 'Target user id is invalid' }, requestId }, 400, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
+    }
     const authContext = getOptionalAuth(c);
     let blockRelation: AccessPolicyInput['blockRelation'];
     if (targetUserId && authContext && options.loadBlockRelation) {
@@ -343,6 +360,7 @@ export function createApiAppWithDatabase(options: DatabaseApiOptions) {
     reportRepository: options.reportRepository,
     reportQuota: options.reportQuota,
     reportStaffReader: options.reportStaffReader,
+    allowedOrigins: options.allowedOrigins,
   });
 }
 
@@ -434,6 +452,17 @@ async function readLimitedJson(request: Request, maximumBytes: number): Promise<
     offset += part.byteLength;
   }
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer)) as unknown;
+}
+
+/** Exact https origins, or http on a loopback host. Anything else (including "*" and "null") is ignored. */
+function isAllowableOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.origin !== value) return false;
+    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+  } catch {
+    return false;
+  }
 }
 
 function isUuid(value: string): boolean {
