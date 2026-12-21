@@ -78,4 +78,89 @@ describe.skipIf(!container || !databaseUrl)('account identity migration on isola
     await expect(asRegistrar('SELECT * FROM auth_identities', [])).rejects.toMatchObject({ code: '42501' });
     await expect(asRegistrar('SELECT * FROM phone_claims', [])).rejects.toMatchObject({ code: '42501' });
   });
+
+  describe('account status and guarded writes', () => {
+    async function open(role: string): Promise<Client> {
+      const client = await pool.connect();
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ROLE ${role}`);
+      return client;
+    }
+    const settled = (promise: Promise<unknown>) => Promise.race([promise.then(() => 'done', () => 'done'), new Promise((resolve) => setTimeout(() => resolve('waiting'), 400))]);
+
+    it('makes a status change wait for a write that already passed the guard', async () => {
+      const account = await register('web004-guard-wait');
+      const write = await open('heisei_profile_writer');
+      await write.query('SELECT heisei_assert_account_active($1::uuid)', [account.account_id]);
+      const admin = await open('heisei_account_admin');
+      const change = admin.query("SELECT heisei_set_account_status($1::uuid, 'suspended', 'race-1')", [account.account_id]);
+      expect(await settled(change)).toBe('waiting');
+      await write.query('COMMIT');
+      write.release();
+      await change;
+      await admin.query('COMMIT');
+      admin.release();
+      const after = await open('heisei_profile_writer');
+      await expect(after.query('SELECT heisei_assert_account_active($1::uuid)', [account.account_id])).rejects.toMatchObject({ code: '42501' });
+      await after.query('ROLLBACK');
+      after.release();
+    });
+
+    it('makes a write that starts after the change fail', async () => {
+      const account = await register('web004-guard-after');
+      const admin = await open('heisei_account_admin');
+      await admin.query("SELECT heisei_set_account_status($1::uuid, 'suspended', 'race-2')", [account.account_id]);
+      await admin.query('COMMIT');
+      admin.release();
+      const write = await open('heisei_block_writer');
+      await expect(write.query('SELECT heisei_assert_account_active($1::uuid)', [account.account_id])).rejects.toMatchObject({ code: '42501' });
+      await write.query('ROLLBACK');
+      write.release();
+    });
+
+    it('lets a write that started first finish, and blocks the next one, when a change arrives meanwhile', async () => {
+      const account = await register('web004-guard-both');
+      const first = await open('heisei_profile_writer');
+      await first.query('SELECT heisei_assert_account_active($1::uuid)', [account.account_id]);
+      const admin = await open('heisei_account_admin');
+      const change = admin.query("SELECT heisei_set_account_status($1::uuid, 'suspended', 'race-3')", [account.account_id]);
+      const second = await open('heisei_profile_writer');
+      // Shared locks are compatible, but the waiting change queues ahead of the next guard on some versions,
+      // so the second guard either passes before the change or fails after it; it never succeeds after.
+      const secondGuard = second.query('SELECT heisei_assert_account_active($1::uuid)', [account.account_id]).then(() => 'passed', () => 'refused');
+      await first.query('COMMIT');
+      first.release();
+      await change;
+      await admin.query('COMMIT');
+      admin.release();
+      const outcome = await secondGuard;
+      await second.query(outcome === 'passed' ? 'COMMIT' : 'ROLLBACK');
+      second.release();
+      const check = await open('heisei_profile_writer');
+      await expect(check.query('SELECT heisei_assert_account_active($1::uuid)', [account.account_id])).rejects.toMatchObject({ code: '42501' });
+      await check.query('ROLLBACK');
+      check.release();
+    });
+
+    it('lets only the account administration role change a status, and rejects unknown values', async () => {
+      const account = await register('web004-guard-roles');
+      for (const role of ['heisei_profile_writer', 'heisei_registrar', 'heisei_app']) {
+        const client = await open(role);
+        await expect(client.query("SELECT heisei_set_account_status($1::uuid, 'banned', 'x')", [account.account_id])).rejects.toMatchObject({ code: '42501' });
+        await client.query('ROLLBACK');
+        client.release();
+      }
+      const admin = await open('heisei_account_admin');
+      await expect(admin.query("SELECT heisei_set_account_status($1::uuid, 'deleted', 'x')", [account.account_id])).rejects.toBeTruthy();
+      await admin.query('ROLLBACK');
+      admin.release();
+    });
+
+    it('keeps the legacy backfill out of reach of the application roles', async () => {
+      const client = await open('heisei_registrar');
+      await expect(client.query("SELECT heisei_backfill_legacy_identities('https://x.test')")).rejects.toMatchObject({ code: '42501' });
+      await client.query('ROLLBACK');
+      client.release();
+    });
+  });
 });

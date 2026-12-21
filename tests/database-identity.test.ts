@@ -24,7 +24,7 @@ function record(overrides: Partial<IdentityRecord> = {}): IdentityRecord {
 
 describe('DatabaseIdentityLoader', () => {
   it('loads current authorization state from a trusted record', async () => {
-    const loader = new DatabaseIdentityLoader({ findByAuthSubject: async () => record() });
+    const loader = new DatabaseIdentityLoader({ findByIdentity: async () => record() });
     await expect(loader.load('subject-1', claims)).resolves.toEqual({
       userId: '00000000-0000-4000-8000-000000000001',
       authLevel: 1,
@@ -39,13 +39,13 @@ describe('DatabaseIdentityLoader', () => {
     ['verification missing', record({ verifications: [] }), 'subject-1'],
     ['malformed role', record({ roles: ['admin', 'unknown'] }), 'subject-1'],
   ])('rejects %s', async (_name, row, subject) => {
-    const loader = new DatabaseIdentityLoader({ findByAuthSubject: async () => row });
+    const loader = new DatabaseIdentityLoader({ findByIdentity: async () => row });
     await expect(loader.load(subject, claims)).resolves.toBeNull();
   });
 
   it('preserves suspended state so authorization can deny it', async () => {
     const loader = new DatabaseIdentityLoader({
-      findByAuthSubject: async () => record({ accountStatus: 'suspended' }),
+      findByIdentity: async () => record({ accountStatus: 'suspended' }),
     });
     const identity = await loader.load('subject-1', claims);
     expect(identity?.status).toBe('suspended');
@@ -56,14 +56,14 @@ describe('DatabaseIdentityLoader', () => {
 
   it('does not allow email evidence alone to reach L3', async () => {
     const loader = new DatabaseIdentityLoader({
-      findByAuthSubject: async () => record({ authLevel: 3 }),
+      findByIdentity: async () => record({ authLevel: 3 }),
     });
     await expect(loader.load('subject-1', claims)).resolves.toBeNull();
   });
 
   it('requires verified evidence and rejects pending or revoked evidence', async () => {
     const loader = new DatabaseIdentityLoader({
-      findByAuthSubject: async () =>
+      findByIdentity: async () =>
         record({
           authLevel: 2,
           verifications: [
@@ -78,7 +78,7 @@ describe('DatabaseIdentityLoader', () => {
 
   it('accepts a level only when its complete approved evidence is verified', async () => {
     const loader = new DatabaseIdentityLoader({
-      findByAuthSubject: async () =>
+      findByIdentity: async () =>
         record({
           authLevel: 2,
           verifications: [
@@ -93,12 +93,12 @@ describe('DatabaseIdentityLoader', () => {
 
   it('fails closed for an unavailable database or mismatched subject', async () => {
     const unavailable = new DatabaseIdentityLoader({
-      findByAuthSubject: async () => {
+      findByIdentity: async () => {
         throw new Error('database unavailable');
       },
     });
     await expect(unavailable.load('subject-1', claims)).resolves.toBeNull();
-    const loader = new DatabaseIdentityLoader({ findByAuthSubject: async () => record() });
+    const loader = new DatabaseIdentityLoader({ findByIdentity: async () => record() });
     await expect(loader.load('other-subject', claims)).resolves.toBeNull();
   });
 });

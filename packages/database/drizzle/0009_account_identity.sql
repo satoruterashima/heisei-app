@@ -8,6 +8,9 @@
 -- the issuer supplied by an operator. Accounts are never linked by email.
 --
 -- Rollback (loses the mappings and claims created after this migration):
+--   DROP FUNCTION heisei_assert_account_active(uuid);
+--   DROP FUNCTION heisei_set_account_status(uuid, text, text);
+--   DROP FUNCTION heisei_backfill_legacy_identities(text);
 --   DROP FUNCTION heisei_claim_phone(uuid, jsonb);
 --   DROP FUNCTION heisei_register_account(text, text, boolean);
 --   DROP TABLE phone_claims, auth_identities;
@@ -140,3 +143,82 @@ REVOKE ALL ON FUNCTION heisei_register_account(text, text, boolean) FROM PUBLIC;
 REVOKE ALL ON FUNCTION heisei_claim_phone(uuid, jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION heisei_register_account(text, text, boolean) TO heisei_registrar;
 GRANT EXECUTE ON FUNCTION heisei_claim_phone(uuid, jsonb) TO heisei_registrar;
+
+-- Identity lookup by verified (issuer, subject). The profile itself stays visible
+-- through the existing auth_subject policies, which registration keeps in step.
+GRANT SELECT ON auth_identities TO heisei_identity_writer;
+DROP POLICY IF EXISTS auth_identities_identity_select ON auth_identities;
+CREATE POLICY auth_identities_identity_select ON auth_identities FOR SELECT
+  USING (current_user = 'heisei_identity_writer'
+      AND issuer = current_setting('app.auth_issuer', true)
+      AND subject = current_setting('app.auth_subject', true));
+
+-- Operator-only: maps profiles that already have an auth_subject to an issuer the
+-- operator names. Nothing is granted, so only the table owner can run it. The
+-- issuer is never guessed.
+CREATE OR REPLACE FUNCTION heisei_backfill_legacy_identities(p_issuer text)
+RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+DECLARE
+  inserted integer;
+BEGIN
+  IF p_issuer IS NULL OR length(p_issuer) NOT BETWEEN 1 AND 255 OR p_issuer <> trim(p_issuer) THEN
+    RAISE EXCEPTION 'invalid_issuer' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  INSERT INTO auth_identities (issuer, subject, user_id)
+  SELECT p_issuer, p.auth_subject, p.id FROM profiles p
+  WHERE p.auth_subject IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM auth_identities i WHERE i.user_id = p.id)
+  ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS inserted = ROW_COUNT;
+  RETURN inserted;
+END $$;
+REVOKE ALL ON FUNCTION heisei_backfill_legacy_identities(text) FROM PUBLIC;
+
+-- The database is the source of truth for the account status. The session
+-- objects only carry the web side of a suspension.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'heisei_account_admin') THEN
+    CREATE ROLE heisei_account_admin NOLOGIN NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END $$;
+
+-- Changing the status takes the row lock that heisei_assert_account_active waits
+-- on, so a guarded write either commits before the change or sees it.
+CREATE OR REPLACE FUNCTION heisei_set_account_status(p_user_id uuid, p_status text, p_request_id text)
+RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF p_status NOT IN ('active', 'ai_suspended', 'suspended', 'banned') OR p_request_id IS NULL
+     OR length(p_request_id) NOT BETWEEN 1 AND 128 THEN
+    RAISE EXCEPTION 'invalid_status_change' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  UPDATE profiles SET account_status = p_status, updated_at = now() WHERE id = p_user_id;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  INSERT INTO audit_logs (actor_user_id, target_user_id, action, reason, request_id, rule_version)
+  VALUES (NULL, p_user_id, 'account.status_change', p_status, p_request_id, '004a-r1');
+  RETURN true;
+END $$;
+
+-- Call inside the transaction of an important write. Fails unless the account is
+-- active, and keeps a status change waiting until this transaction ends.
+CREATE OR REPLACE FUNCTION heisei_assert_account_active(p_user_id uuid)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+AS $$
+BEGIN
+  PERFORM 1 FROM profiles p WHERE p.id = p_user_id AND p.account_status = 'active' FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'account_not_active' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+END $$;
+
+REVOKE ALL ON FUNCTION heisei_set_account_status(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION heisei_assert_account_active(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION heisei_set_account_status(uuid, text, text) TO heisei_account_admin;
+GRANT EXECUTE ON FUNCTION heisei_assert_account_active(uuid) TO heisei_profile_writer, heisei_app, heisei_block_writer;

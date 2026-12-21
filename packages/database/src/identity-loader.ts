@@ -20,7 +20,12 @@ export type VerificationEvidence = {
 };
 
 export interface IdentityRecordStore {
-  findByAuthSubject(subject: string): Promise<IdentityRecord | null>;
+  /**
+   * Both parts come from a verified token. An account without an
+   * (issuer, subject) mapping is not found: legacy rows are never matched by
+   * subject alone, because their issuer is unknown.
+   */
+  findByIdentity(issuer: string, subject: string): Promise<IdentityRecord | null>;
 }
 
 export type BlockRelation = {
@@ -74,10 +79,10 @@ export class DatabaseIdentityLoader implements IdentityLoader {
   constructor(private readonly store: IdentityRecordStore) {}
 
   async load(subject: string, claims: JwtClaims): Promise<AuthIdentity | null> {
-    if (!subject || claims.sub !== subject) return null;
+    if (!subject || claims.sub !== subject || !claims.iss) return null;
 
     try {
-      const record = await this.store.findByAuthSubject(subject);
+      const record = await this.store.findByIdentity(claims.iss, subject);
       if (!record || record.authSubject !== subject) return null;
       if (!isUuid(record.userId)) return null;
       if (!isAuthLevel(record.authLevel) || !isMembership(record.membership) || !isStatus(record.accountStatus)) {

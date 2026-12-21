@@ -518,7 +518,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
       headers: { authorization: `Bearer ${token}` },
     });
     expect(session.status).toBe(200);
-    const identity = await new PostgresIdentityRecordStore(executor).findByAuthSubject(subject);
+    const identity = await new PostgresIdentityRecordStore(executor).findByIdentity('https://issuer.example.test', subject);
     expect(identity).not.toBeNull();
     const generalRoleRead = await executor.withUserId(userId, (query) => query.query(
       'SELECT id::text AS target_user_id FROM profiles WHERE id = $1::uuid', [targetId],

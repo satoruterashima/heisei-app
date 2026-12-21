@@ -1,4 +1,5 @@
 export * from './schema';
+export * from './account-registry';
 export * from './identity-loader';
 export * from './postgres-stores';
 export * from './report-repository';

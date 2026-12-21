@@ -16,6 +16,12 @@ export interface PostgresQueryExecutor {
  */
 export interface TrustedPostgresExecutor {
   withAuthSubject<T>(subject: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
+  /** Identity lookup by verified (issuer, subject). Absent means identity lookups fail closed. */
+  withAuthIdentity?<T>(issuer: string, subject: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
+  /** Account registration through the registrar role; it can only call the registration functions. */
+  /** Account status changes; the role can only call heisei_set_account_status. */
+  withAccountAdmin?<T>(operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
+  withRegistrar?<T>(operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
   withUserId<T>(userId: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
   /** Optional until every approved executor supports the atomic profile writer role. */
   withProfileWriter?<T>(userId: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
@@ -82,9 +88,10 @@ const identitySql = `
     p.account_status,
     v.kind AS verification_kind,
     v.status AS verification_status
-  FROM profiles AS p
+  FROM auth_identities AS i
+  JOIN profiles AS p ON p.id = i.user_id
   LEFT JOIN user_verifications AS v ON v.user_id = p.id
-  WHERE p.auth_subject = $1
+  WHERE i.issuer = $1 AND i.subject = $2
   ORDER BY v.created_at ASC
 `;
 
@@ -112,6 +119,10 @@ const profileSelectSql = `
   FROM profiles
   WHERE id = $1::uuid
 `;
+
+// Locks the account row in share mode, so a concurrent suspension waits for this
+// transaction or is seen by it. See migration 0009.
+const accountGuardSql = 'SELECT heisei_assert_account_active($1::uuid)';
 
 const profileUpdateSql = `
   UPDATE profiles
@@ -293,6 +304,7 @@ export class PostgresProfileStore implements ProfileStore {
       throw new Error('profile writer is unavailable');
     }
     return this.executor.withProfileWriter(userId, async (query) => {
+      await query.query(accountGuardSql, [userId]);
       const result = await query.query(profileUpdateSql, [
         update.displayName ?? null,
         Object.prototype.hasOwnProperty.call(update, 'bio'),
@@ -330,10 +342,12 @@ function isVerificationStatus(value: string): value is VerificationStatus {
 export class PostgresIdentityRecordStore implements IdentityRecordStore {
   constructor(private readonly executor: TrustedPostgresExecutor) {}
 
-  async findByAuthSubject(subject: string): Promise<IdentityRecord | null> {
+  async findByIdentity(issuer: string, subject: string): Promise<IdentityRecord | null> {
+    if (!issuer || issuer.length > 255 || issuer.trim() !== issuer) return null;
     if (!subject || subject.length > 255 || subject.trim() !== subject) return null;
-    return this.executor.withAuthSubject(subject, async (query) => {
-      const result = await query.query<IdentityRow>(identitySql, [subject]);
+    if (!this.executor.withAuthIdentity) return null;
+    return this.executor.withAuthIdentity(issuer, subject, async (query) => {
+      const result = await query.query<IdentityRow>(identitySql, [issuer, subject]);
       const row = result.rows[0];
       if (!row || row.auth_subject !== subject) return null;
 
