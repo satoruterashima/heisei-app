@@ -144,4 +144,13 @@ describe('BFF session prototype', () => {
     );
     expect(action.status).toBe(401);
   });
+
+  it.each([undefined, ''])('fails closed with 500 when APP_ORIGIN is %s', async (value) => {
+    if (value === undefined) delete process.env.APP_ORIGIN;
+    else process.env.APP_ORIGIN = value;
+    for (const [handler, path] of [[logout, '/api/auth/logout'], [exampleAction, '/api/bff/example-action']] as const) {
+      const response = await handler(postJson(`${APP_ORIGIN}${path}`, {}, { origin: APP_ORIGIN }));
+      expect(response.status).toBe(500);
+    }
+  });
 });
