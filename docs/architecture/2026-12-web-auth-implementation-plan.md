@@ -84,7 +84,8 @@
 
 - **JWT発行（ログイン）フロー自体が未実装**（0節）。認証事業者選定（project.md「未選定」）が決まらない限り、本書のBFF設計を実際の「ログイン」に接続できない。
 - セッションストアの最終実装先（2節：Durable Objects推奨だがKVも選択肢）。
-- セッションの有効期間（本書のプロトタイプは24時間を仮置き、正式な値は未確定）。
+- セッションの有効期間: **2026-12-22 CEO承認**（アイドル7日、絶対30日、重要操作10分。[ADR-0005](../adr/0005-auth-provider-firebase.md)）。24時間は旧プロトタイプの仮置き。
+- 認証事業者: **2026-12-22 CEO決定**（Firebase Authentication / Identity Platform採用方針）。契約・登録・実接続・実SMSは未承認。
 - Supabase/Neon不一致（`docs/architecture/2026-12-database-decision-report.md`参照、本書では解消していない）。
 - OAuth等の外部IdP導入時のCookie SameSite緩和方針（11月版から持ち越し、未検討のまま）。
 

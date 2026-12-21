@@ -26,8 +26,10 @@
 
 - 内部ID（`profiles.id`）と外部ID（issuer, subject）を分け、`auth_identities` で対応付ける。
 - メールアドレスの一致で統合しない。
-- 現行APIは `profiles.auth_subject` だけで検索するため、同じsubjectが既にあれば登録を拒否する。複数issuerを併用する前に、APIの検索を (issuer, subject) に変える必要がある。
-- 既存の行はissuerが分からないので自動では埋めない。
+- **R1（2026-12-22）**: APIとDBの識別を (issuer, subject) に変えた。`PostgresIdentityRecordStore.findByIdentity(issuer, subject)` は `auth_identities` を経由し、RLSは `app.auth_issuer` と `app.auth_subject` の両方が一致する行だけを見せる。issuerもsubjectも署名検証済みトークンのclaimsだけから取り、リクエスト本文は読まない（`POST /api/v1/account/register`）。
+- 旧来の `profiles.auth_subject` だけを持つ行は、対応行が無いので**ログインできない（fail-closed）**。issuerを推測して付けない。移行は運営が issuer を明示して `heisei_backfill_legacy_identities(issuer)` を実行する（オーナー権限のみ、アプリのロールには権限が無い）。
+- 登録関数は、同じsubjectが `profiles.auth_subject` にある場合は旧来の行との衝突として拒否する（`identity_conflict`）。
+- FirebaseのIDトークン（`token_use` 相当の確認、`aud`＝プロジェクトID、`iss`＝`https://securetoken.google.com/<プロジェクトID>`、`auth_time` 必須）とOAuthアクセストークンは別物で、アクセストークンは受け付けない。署名鍵はX.509証明書の配布で、アダプター側（WEB-004-B）で扱う。
 - 登録関数は同じ (issuer, subject) に対して冪等で、並行実行はadvisory lockと一意制約で直列化する。
 - 電話番号は保存しない。正規化した番号の鍵付きHMACだけを `phone_claims` に保存し、部分一意索引で重複を防ぐ。
 - 鍵の交換中は新旧両方のdigestを作る。旧鍵を廃止できるのは、全件に新鍵のdigestが付いた後（平文がないため再確認が必要）。
@@ -72,11 +74,29 @@ DB上のアカウント停止はセッションへ自動では反映されない
 cd apps/web; $env:APP_ORIGIN='http://localhost:3000'; $env:HEISEI_TEST_AUTH='1'; pnpm dev
 ```
 
-## 7. 未実装（WEB-004-B以降の候補）
+## 7. 停止と失効（R1）
+
+| 状態 | 正（source of truth） | 役割 |
+|---|---|---|
+| アカウントの状態（active / suspended / banned） | **DB**（`profiles.account_status`） | 判断の記録。APIは毎回DBから読む |
+| `UserSessionsDO` の無効化・世代 | セッションの失効 | 判断を**伝える**だけ。判断はしない |
+
+- 停止は2段階: ①`heisei_set_account_status`（DB、監査ログ付き）→ ②`UserSessionsDO.setDisabled`（世代を進めて旧セッションを失効）。②が失敗しても①は取り消さない。`suspend` は `pending` を返し、同じ呼び出しの再実行で完了する。その間もAPIはDBの状態でアカウントを拒否する。
+- 停止の解除も世代を進める。停止前のセッションが復活することはない（再ログインが必要）。
+- 通常のログアウト（そのセッションだけ）、全端末ログアウト（世代を進める）、停止（DB＋世代）は別の操作。通常ログアウトで事業者側のユーザー単位の失効は使わない。
+- 重要な書き込みは、同じトランザクションで `heisei_assert_account_active(user_id)`（`SELECT … FOR SHARE`）を呼ぶ。状態変更の `UPDATE` はその行ロックを待つので、「確認した直後に停止された書き込み」と「停止後に始まった書き込み」のどちらも、DBが直列化する。プロフィール更新はこの関数を使う。外部のDOを確認しただけでは原子的とは見なさない。
+- 順序の保証: 停止のコミット前に確認を通った書き込みは、その停止より前に完了する。停止のコミット後に始まる書き込みは拒否される。全端末ログアウト（DOだけの操作）とDB書き込みの間には、同様のDB側の保証は無い（`withCriticalSession` の直前確認までの保証）。
+
+## 8. 期限・レート制限・ヘッダー（R1）
+
+- 期限（CEO承認）: アイドル7日（認証済みの利用者操作でのみ延長。状態確認の通信とトークン更新では延長しない）、絶対30日（延長しない）、重要操作は認証から10分以内（プロバイダーの `auth_time` を使う。更新時刻は使わない）。
+- レート制限: `RateLimitDO`（固定ウィンドウ、永続）。スコープは challenge（20回/10分）・login（10回/10分）・register（5回/60分）・refresh（セッションごと6回/分）で、全体の上限（challenge 2,000 / login 1,000 / register 300）も併用する。カウンターに到達できない場合は拒否する。呼び出し元は `cf-connecting-ip`（`HEISEI_TRUST_CF_CONNECTING_IP=1` のときだけ）で、`x-forwarded-for` などクライアントが書けるヘッダーは無視する。信頼できるIPが無いときは全員で1つのバケットを共有する（安全だが粗い）。
+- SMS費用攻撃への対策（設計のみ、送信しない）: 電話番号・アカウント・端末・IPごとの回数上限、日次・月次の全体予算とアラート、送信先を日本の携帯番号に限定、登録・SMS送信の前にbot対策（Turnstile等、CEO承認後）を挟む。
+- CSP: リクエストごとのnonceで`script-src`（`unsafe-inline`・`unsafe-eval`なし、開発のみ`unsafe-eval`）、`style-src 'self'`、外部オリジンなし。`proxy.ts`がnonceを作り、Next.jsとvinextの両方で動作を確認した。そのため`next/image`（インラインstyleを出す）はヘッダーのロゴでは使わない。
+
+## 9. 未実装（WEB-004-B以降の候補）
 
 - 実事業者のアダプター、ブラウザ側SDK、メール確認・SMS確認の実処理
-- `apps/api` 側の登録・識別エンドポイントと、BFFから使う `AccountDirectory` の実装
-- 停止処理（`suspend`）を呼ぶ管理側の経路
-- 登録・ログインのレート制限（IP・端末単位）
-- CSPなどのセキュリティヘッダー
+- 停止処理（`suspend`）を呼ぶ管理側の経路（APIの管理機能）
+- SMS費用攻撃の実装（設計のみ）
 - 18歳以上の自己申告

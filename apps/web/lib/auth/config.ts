@@ -1,5 +1,7 @@
-// Session lifetimes are a provisional proposal (idle 7 days, absolute 30 days),
-// not an approved production value, so both can be overridden.
+// Session lifetimes approved by the CEO on 2026-12-22 (docs/adr/0005-auth-provider-firebase.md):
+// idle 7 days, absolute 30 days, critical operations within 10 minutes of authentication.
+// The environment may only shorten them: a missing, malformed or out-of-range override
+// falls back to the approved default, and no value can make a session unbounded.
 
 import type { SessionConfig } from './session-service';
 
@@ -20,5 +22,5 @@ export function sessionConfig(env: Record<string, string | undefined> = process.
   };
 }
 
-/** Proposed freshness for actions such as changing credentials or deleting an account. */
+/** Approved freshness for actions such as changing credentials or deleting an account. */
 export const CRITICAL_ACTION_MAX_AUTH_AGE_SECONDS = 10 * 60;
