@@ -96,7 +96,9 @@ describe.skipIf(!container || !databaseUrl)('BFF -> API -> PostgreSQL identity c
 
   it('lets a legacy account in only through an explicit, operator-named issuer', async () => {
     const legacySubject = `legacy-map-${crypto.randomUUID()}`;
-    adminSql(`INSERT INTO profiles (id, username, display_name, auth_subject, auth_level) VALUES (gen_random_uuid(), 'legacy_${legacySubject.slice(-12).replace(/-/gu, '')}', 'legacy', '${legacySubject}', 1)`);
+    // A legacy level-1 account carries its email evidence, as real level-1 rows do; the identity
+    // loader refuses a level that its evidence does not support.
+    adminSql(`WITH p AS (INSERT INTO profiles (id, username, display_name, auth_subject, auth_level) VALUES (gen_random_uuid(), 'legacy_${legacySubject.slice(-12).replace(/-/gu, '')}', 'legacy', '${legacySubject}', 1) RETURNING id) INSERT INTO user_verifications (user_id, kind, status, verified_at, verification_version) SELECT id, 'email_verified', 'verified', now(), 'legacy-test' FROM p`);
     const trusted = await bff(FAKE_ISSUER);
     const named = await bff(OTHER_ISSUER);
     await expect(trusted.signIn('login', legacySubject)).rejects.toMatchObject({ code: 'not_registered' });
