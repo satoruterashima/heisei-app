@@ -140,4 +140,27 @@ if (( ${#failed_files[@]} > 0 )); then
   echo "FAIL: ${#failed_files[@]} of 5 PostgreSQL integration files failed: ${failed_files[*]}" >&2
   exit 1
 fi
+# Stability of the ordered-lock race tests (WEB-004-A-R3): repeat them against the same database. The ordering is
+# controlled by pg_blocking_pids inside the tests, so a repeat is a check for hangs and leaks, not a retry to get a pass.
+race_runs="${HEISEI_RACE_REPEAT:-20}"
+race_pass=0; race_fail=0; race_timeout=0
+for ((run = 1; run <= race_runs; run++)); do
+  race_log="$(mktemp)"
+  race_status=0
+  pnpm --config.verifyDepsBeforeRun=warn exec vitest run tests/account-identity.postgres.integration.test.ts -t 'account status and guarded writes' >"$race_log" 2>&1 || race_status=$?
+  race_line="$(sed 's/\x1b\[[0-9;]*m//g' "$race_log" | grep -E '^ *Tests ' | tail -1 || true)"
+  if grep -qiE 'timed out' "$race_log"; then race_timeout=$((race_timeout + 1)); fi
+  if [[ "$race_status" -eq 0 ]] && grep -qE '[1-9][0-9]* passed' "$race_log" && ! grep -qE '[1-9][0-9]* failed' "$race_log"; then
+    race_pass=$((race_pass + 1))
+  else
+    race_fail=$((race_fail + 1)); sed 's/\x1b\[[0-9;]*m//g' "$race_log" | tail -60
+  fi
+  echo "RACE run $run/$race_runs :: ${race_line:-no test summary found}"
+  rm -f "$race_log"
+done
+echo "RACE SUMMARY runs=$race_runs passed=$race_pass failed=$race_fail timeouts=$race_timeout"
+if (( race_fail > 0 || race_timeout > 0 || race_pass != race_runs )); then
+  echo "FAIL: ordered-lock race tests were not stable" >&2
+  exit 1
+fi
 echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all five files)"
