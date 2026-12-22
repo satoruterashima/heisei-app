@@ -20,6 +20,8 @@ export type ExternalIdentity = {
   subject: string;
   /** Seconds. When the user actually authenticated, not when a token was refreshed. */
   authTime: number;
+  /** Seconds. When this token was issued (iat). Orders evidence: a refresh moves it, authTime stays. */
+  issuedAt?: number;
   emailVerified: boolean;
   phoneVerified: boolean;
 };
@@ -61,4 +63,11 @@ export interface AuthProvider {
    * can only revoke a session does not offer it. Must be safe to repeat.
    */
   revokeUser?(subject: string): Promise<void>;
+  /**
+   * Asks the provider to send its verification email for the user the token belongs to. Optional.
+   * HEISEI calls it from the server so that its own rate limits apply to resends.
+   */
+  sendVerificationEmail?(idToken: string): Promise<void>;
+  /** Asks the provider to send a password-reset email. Must answer the same for an unknown address. */
+  sendPasswordReset?(email: string): Promise<void>;
 }

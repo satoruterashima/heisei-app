@@ -5,6 +5,7 @@ export * from './firebase.js';
 export * from './jwt.js';
 export * from './middleware.js';
 export * from './phone-identity.js';
+export * from './provider-revocation.js';
 export * from './provider.js';
 export * from './sms-verification.js';
 export * from './types.js';

@@ -65,7 +65,7 @@ describe('Firebase adapter: ID token verification', () => {
   it('accepts a correctly signed Firebase ID token and reports the verified identity', async () => {
     const { key, provider } = await setup();
     const session = await provider.verifySignIn({ token: await sign(key, claims()), refreshSecret: 'r1' });
-    expect(session.identity).toEqual({ issuer: firebaseIssuer(PROJECT), subject: 'firebase-uid-1', authTime: NOW / 1000 - 30, emailVerified: true, phoneVerified: false });
+    expect(session.identity).toEqual({ issuer: firebaseIssuer(PROJECT), subject: 'firebase-uid-1', authTime: NOW / 1000 - 30, emailVerified: true, phoneVerified: false, issuedAt: NOW / 1000 - 30 });
     expect(session.tokens).toMatchObject({ purpose: 'identity', refreshSecret: 'r1' });
     expect(provider.revocationScope).toBe('user');
   });

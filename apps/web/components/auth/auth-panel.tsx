@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 
 type Mode = 'login' | 'register';
-type State = { available: boolean; testMode: boolean; authenticated: boolean; firebase?: { apiKey: string } };
+type State = { available: boolean; testMode: boolean; authenticated: boolean; firebase?: { apiKey: string; baseUrl?: string } };
 
 const MESSAGES: Record<string, string> = {
   not_registered: 'このアカウントは未登録です。新規登録をしてください。',
@@ -21,6 +21,8 @@ const MESSAGES: Record<string, string> = {
   invalid_credentials: 'メールアドレスまたはパスワードが正しくありません。',
   weak_password: 'パスワードが短すぎます。より長いものにしてください。',
   account_disabled: 'このアカウントは現在利用できません。',
+  unavailable: '現在ご利用いただけません。時間をおいてお試しください。',
+  provider_unavailable: '現在ご利用いただけません。時間をおいてお試しください。',
 };
 
 async function send(url: string, body?: unknown): Promise<{ data?: Record<string, string>; error?: { code: string } }> {
@@ -49,22 +51,27 @@ export function AuthPanel({ mode, expired = false }: { mode: Mode; expired?: boo
   }, []);
 
   // Sign-in with Firebase: the credential lives in memory only, is handed to the server once, and is dropped.
-  async function signInWithFirebase(apiKey: string, kind: 'signin' | 'reset') {
+  async function signInWithFirebase(firebase: { apiKey: string; baseUrl?: string }, kind: 'signin' | 'reset') {
     setBusy(true);
     setMessage('');
     try {
-      const client = createFirebaseRestClient({ apiKey });
       if (kind === 'reset') {
-        await client.sendPasswordReset(email);
-        setMessage('入力されたアドレスが登録されていれば、再設定のご案内を送りました。');
+        // Through HEISEI, so that its limits apply; the answer is the same for every address.
+        const result = await send('/api/auth/password-reset', { email });
+        setMessage(result.error ? (MESSAGES[result.error.code] ?? '処理できませんでした。時間をおいてお試しください。') : '入力されたアドレスが登録されていれば、再設定のご案内を送りました。');
         return;
       }
+      const client = createFirebaseRestClient({ apiKey: firebase.apiKey, ...(firebase.baseUrl ? { baseUrl: firebase.baseUrl } : {}) });
       const credential = mode === 'register' ? await client.signUp(email, password) : await client.signIn(email, password);
-      if (mode === 'register') await client.sendVerificationEmail(credential).catch(() => undefined);
       const result = await exchangeForSession(credential, mode);
       setPassword('');
-      if (result.error) setMessage(MESSAGES[result.error.code] ?? '処理できませんでした。時間をおいてお試しください。');
-      else window.location.assign('/account');
+      if (result.error) {
+        setMessage(MESSAGES[result.error.code] ?? '処理できませんでした。時間をおいてお試しください。');
+      } else {
+        // The verification email goes out through HEISEI after the session exists.
+        if (mode === 'register') await send('/api/auth/email/resend').catch(() => undefined);
+        window.location.assign('/account');
+      }
     } catch (error) {
       setMessage(MESSAGES[error instanceof FirebaseClientError ? error.code : ''] ?? '処理できませんでした。時間をおいてお試しください。');
     } finally {
@@ -114,7 +121,7 @@ export function AuthPanel({ mode, expired = false }: { mode: Mode; expired?: boo
             className="flex flex-col gap-3"
             onSubmit={(event) => {
               event.preventDefault();
-              void signInWithFirebase(state.firebase!.apiKey, 'signin');
+              void signInWithFirebase(state.firebase!, 'signin');
             }}
           >
             <label className="flex flex-col gap-1 text-xs font-medium text-heisei-secondary">
@@ -127,7 +134,7 @@ export function AuthPanel({ mode, expired = false }: { mode: Mode; expired?: boo
             </label>
             <Button type="submit" disabled={busy}>{busy ? '処理中…' : `${title}する`}</Button>
             {mode === 'login' && (
-              <button type="button" disabled={busy || !email} onClick={() => void signInWithFirebase(state.firebase!.apiKey, 'reset')} className="text-left text-xs font-bold text-heisei-primary underline disabled:opacity-50">
+              <button type="button" disabled={busy || !email} onClick={() => void signInWithFirebase(state.firebase!, 'reset')} className="text-left text-xs font-bold text-heisei-primary underline disabled:opacity-50">
                 パスワードを忘れた方（メールアドレスを入力してください）
               </button>
             )}

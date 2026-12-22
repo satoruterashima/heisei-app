@@ -22,6 +22,31 @@ export interface AccountDirectory {
    * directory that cannot list them makes a provider-side revocation report 'pending'.
    */
   identitiesOf?(accountId: string): Promise<Array<{ issuer: string; subject: string }>>;
+  /**
+   * Records what the verified token proves (the email state) and lets the database recompute the
+   * level. Throws an AuthError when the credential must not open a session (revoked, not active,
+   * unknown identity) and any other error when the database cannot be reached: sign-in fails closed.
+   */
+  syncEvidence?(identity: ExternalIdentity, token: string): Promise<void>;
+  /** Records the 18+ self-declaration for the signed-in account. */
+  declareAge?(token: string): Promise<{ authLevel: number }>;
+  /** The level and the kinds of evidence the account holds. */
+  status?(token: string): Promise<{ authLevel: number; evidence: string[] }>;
+  /**
+   * Durably records a request to revoke the provider side of every identity of the signed-in account.
+   * `atMs` is this service's clock; a remote directory takes its own time from the database side.
+   */
+  requestRevocation?(token: string, atMs: number): Promise<void>;
+}
+
+/**
+ * The durable ledger of provider-side revocations. It holds no token. A runtime that has direct
+ * database access (the operator side) supplies it; the BFF goes through AccountDirectory instead.
+ */
+export interface RevocationLedger {
+  request(accountId: string, boundary: Date): Promise<Array<{ issuer: string; subject: string; boundary: Date }>>;
+  complete(work: { issuer: string; subject: string; boundary: Date }): Promise<boolean>;
+  fail(work: { issuer: string; subject: string }): Promise<void>;
 }
 
 /**
@@ -45,7 +70,7 @@ export type SessionConfig = {
 
 export type AuthErrorCode =
   | 'challenge_invalid' | 'credential_rejected' | 'credential_replayed' | 'reauthentication_required'
-  | 'not_registered' | 'account_not_active' | 'session_revoked' | 'unauthenticated' | 'provider_unavailable' | 'busy' | 'rate_limited';
+  | 'not_registered' | 'email_not_verified' | 'account_not_active' | 'session_revoked' | 'unauthenticated' | 'provider_unavailable' | 'busy' | 'rate_limited';
 
 export class AuthError extends Error {
   constructor(readonly code: AuthErrorCode, readonly retryAfterSeconds?: number) {
@@ -78,6 +103,7 @@ export class SessionService {
     private readonly now: () => number = Date.now,
     private readonly accountStatus: AccountStatusPort | null = null,
     private readonly retries = 3,
+    private readonly ledger: RevocationLedger | null = null,
   ) {}
 
   get available(): boolean {
@@ -111,15 +137,21 @@ export class SessionService {
       throw new AuthError('account_not_active');
     }
 
+    // Evidence comes from the verified token only. For an existing account it is recorded before the
+    // account is looked up, so a mailbox verified since the last sign-in counts straight away.
+    if (mode === 'login') await accounts.syncEvidence?.(identity, tokens.upstreamToken);
     const account = mode === 'register' ? await accounts.register(identity, tokens.upstreamToken) : await accounts.find(identity, tokens.upstreamToken);
     if (!account) throw new AuthError('not_registered');
+    if (mode === 'register') await accounts.syncEvidence?.(identity, tokens.upstreamToken);
     if (account.status !== 'active') throw new AuthError('account_not_active');
 
     const user = this.stores.user(account.id);
     const state = await user.current();
     if (state.disabled) throw new AuthError('account_not_active');
     // A credential obtained before "log out everywhere" must not open a new session.
-    if ((identity.authTime + 1) * 1000 <= state.revokedBefore) throw new AuthError('reauthentication_required');
+    // auth_time has one-second resolution: a credential from the second of the revocation cannot be
+    // told from one obtained before it, so it is refused as well.
+    if (identity.authTime <= Math.floor(state.revokedBefore / 1000)) throw new AuthError('reauthentication_required');
 
     if (previousSessionId) await this.logout(previousSessionId);
     const sessionId = randomToken();
@@ -257,14 +289,88 @@ export class SessionService {
   async logoutEverywhere(sessionId: string | undefined): Promise<PropagationResult> {
     const auth = await this.authenticate(sessionId);
     if (!auth) throw new AuthError('unauthenticated');
+    // The durable request is written first, while the session can still speak for the account.
+    // If it cannot be written the HEISEI revocation still happens; the result is then 'pending'.
+    await this.recordRevocation(sessionId);
     await this.cleanUp(await this.stores.user(auth.accountId).revokeAll());
     return this.revokeAtProvider(auth.accountId);
+  }
+
+  private async recordRevocation(sessionId: string | undefined): Promise<boolean> {
+    const request = this.accounts?.requestRevocation;
+    if (!request || !sessionId) return false;
+    try {
+      await request.call(this.accounts, await this.upstreamToken(sessionId), this.now());
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Records the "18 or older" self-declaration. It is a declaration, not a verification: the
+   * database writes age_self_declared only, and the level it gives rise to is computed there.
+   */
+  async declareAge(sessionId: string | undefined): Promise<{ authLevel: number }> {
+    const declare = this.accounts?.declareAge;
+    if (!declare) throw new AuthError('provider_unavailable');
+    const auth = await this.authenticate(sessionId);
+    if (!auth || !sessionId) throw new AuthError('unauthenticated');
+    return declare.call(this.accounts, await this.upstreamToken(sessionId));
+  }
+
+  /** Has the provider send its verification email again. Rate limited by HEISEI, per session. */
+  async resendVerificationEmail(sessionId: string | undefined): Promise<void> {
+    const send = this.provider?.sendVerificationEmail;
+    if (!send) throw new AuthError('provider_unavailable');
+    const auth = await this.authenticate(sessionId, { touch: false });
+    if (!auth || !sessionId) throw new AuthError('unauthenticated');
+    await this.rateLimit('mail', auth.sessionKey);
+    const token = await this.upstreamToken(sessionId);
+    await fromProvider(() => send.call(this.provider, token));
+  }
+
+  /** Has the provider send a password-reset email. The answer never depends on whether the address exists. */
+  async requestPasswordReset(email: string): Promise<void> {
+    const send = this.provider?.sendPasswordReset;
+    if (!send) throw new AuthError('provider_unavailable');
+    await fromProvider(async () => send.call(this.provider, email));
+  }
+
+  async verificationStatus(sessionId: string | undefined): Promise<{ authLevel: number; evidence: string[] } | null> {
+    const status = this.accounts?.status;
+    if (!status) return null;
+    const auth = await this.authenticate(sessionId, { touch: false });
+    if (!auth || !sessionId) throw new AuthError('unauthenticated');
+    return status.call(this.accounts, await this.upstreamToken(sessionId));
   }
 
   /** Revokes the provider side of every identity linked to the account. Never throws. */
   private async revokeAtProvider(accountId: string): Promise<PropagationResult> {
     const { provider, accounts } = this;
+    if (this.ledger) {
+      // Durable path: the request is stored first, then carried out, and a failure leaves it for a retry.
+      try {
+        const works = await this.ledger.request(accountId, new Date(this.now()));
+        let allDone = true;
+        for (const work of works) {
+          try {
+            // A provider with nothing to revoke at its side has nothing left to do: the entry is closed.
+            await provider?.revokeUser?.(work.subject);
+            if (!(await this.ledger.complete(work))) allDone = false;
+          } catch {
+            allDone = false;
+            await this.ledger.fail(work).catch(() => undefined);
+          }
+        }
+        return allDone ? 'complete' : 'pending';
+      } catch {
+        return 'pending';
+      }
+    }
     if (!provider?.revokeUser) return 'complete';
+    // Recorded through the API: a worker with the provider's administrator access finishes it. Without
+    // a way to name the identities here, that is the only path, and the result stays 'pending'.
     if (!accounts?.identitiesOf) return 'pending';
     try {
       const identities = await accounts.identitiesOf(accountId);

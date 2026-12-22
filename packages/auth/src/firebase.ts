@@ -59,6 +59,8 @@ export type FirebaseAuthOptions = {
   cacheMaxAgeMs?: number;
 };
 
+export const FIREBASE_IDENTITY_TOOLKIT_URL = 'https://identitytoolkit.googleapis.com/v1/accounts';
+
 export const firebaseIssuer = (projectId: string) => `https://securetoken.google.com/${projectId}`;
 
 type TokenResponse = { id_token?: unknown; refresh_token?: unknown; user_id?: unknown; error?: { message?: unknown } };
@@ -106,6 +108,7 @@ export function createFirebaseAuthProvider(options: FirebaseAuthOptions): AuthPr
       issuer,
       subject: claims.sub,
       authTime: claims.authTime,
+      ...(claims.iat === undefined ? {} : { issuedAt: claims.iat }),
       emailVerified: claims.emailVerified === true,
       phoneVerified: claims.phoneVerified === true,
       expiresAt: claims.exp,
@@ -147,6 +150,26 @@ export function createFirebaseAuthProvider(options: FirebaseAuthOptions): AuthPr
     };
   }
 
+  // Fixed endpoint, fixed method names: nothing in a request or a token can choose the URL.
+  async function sendOobCode(body: Record<string, string>): Promise<void> {
+    if (!options.webApiKey) throw new AuthProviderError('unavailable');
+    let response: Response;
+    try {
+      response = await fetcher(`${FIREBASE_IDENTITY_TOOLKIT_URL}:sendOobCode?key=${options.webApiKey}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch {
+      throw new AuthProviderError('unavailable');
+    }
+    if (response.ok) return;
+    const reason = await response.json().then((value: unknown) => { const parsed = value as { error?: { message?: unknown } } | null; return typeof parsed?.error?.message === 'string' ? parsed.error.message.split(' ')[0] : undefined; }).catch(() => undefined);
+    // A bad token is final; a quota, a rate limit or an outage is "try later".
+    throw new AuthProviderError(response.status === 400 && (reason === 'INVALID_ID_TOKEN' || reason === 'USER_NOT_FOUND' || reason === 'TOKEN_EXPIRED') ? 'rejected' : 'unavailable');
+  }
+
   return {
     issuer,
     // Firebase can revoke all refresh tokens of a user, not one device's.
@@ -179,6 +202,21 @@ export function createFirebaseAuthProvider(options: FirebaseAuthOptions): AuthPr
         return user.disabled ? 'disabled' : 'active';
       } catch {
         throw new AuthProviderError('unavailable');
+      }
+    },
+    async sendVerificationEmail(idToken: string): Promise<void> {
+      // The token must be one this adapter would accept, so a stray string is never forwarded.
+      await verifyIdToken(idToken);
+      await sendOobCode({ requestType: 'VERIFY_EMAIL', idToken });
+    },
+    async sendPasswordReset(email: string): Promise<void> {
+      if (typeof email !== 'string' || email.length > 254 || !/^[^@\s]+@[^@\s]+$/u.test(email)) return;
+      try {
+        await sendOobCode({ requestType: 'PASSWORD_RESET', email });
+      } catch (error) {
+        // An unknown address looks like success; only an outage or a quota is reported.
+        if (error instanceof AuthProviderError && error.failure === 'rejected') return;
+        throw error;
       }
     },
     async revokeUser(subject: string): Promise<void> {

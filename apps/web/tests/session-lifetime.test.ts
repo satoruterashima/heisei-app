@@ -152,20 +152,22 @@ describe('account suspension', () => {
   });
 
   it('does not bring an old session back when the suspension is lifted', async () => {
-    const { service, signIn, fake } = await setup();
+    const { service, signIn, fake, advance } = await setup();
     const id = await signIn('suspend-lift');
     const accountId = (await service.authenticate(id))!.accountId;
     await service.suspend(accountId, 'req-3');
     await expect(service.reinstate(accountId, 'req-4')).resolves.toBe('complete');
     expect(await service.authenticate(id)).toBeNull();
-    // A fresh sign-in works again and gets a different session.
+    // A fresh sign-in works again and gets a different session. (A credential from the very second of
+    // the revocation is refused, so the new sign-in happens a little later.)
+    advance(2_000);
     const fresh = await service.signIn('login', { token: await fake.issueToken('suspend-lift') }, await service.issueChallenge());
     expect(fresh).not.toBe(id);
     expect(await service.authenticate(fresh)).not.toBeNull();
   });
 
   it('treats ordinary logout, logout everywhere and suspension as different operations', async () => {
-    const { service, signIn, fake } = await setup();
+    const { service, signIn, fake, advance } = await setup();
     const a = await signIn('kinds');
     const b = await service.signIn('login', { token: await fake.issueToken('kinds') }, await service.issueChallenge());
     await service.logout(a);
@@ -173,7 +175,8 @@ describe('account suspension', () => {
     expect(await service.authenticate(b)).not.toBeNull();
     await service.logoutEverywhere(b);
     expect(await service.authenticate(b)).toBeNull();
-    // Logging out everywhere is not a suspension: the account can sign in again.
+    // Logging out everywhere is not a suspension: the account can sign in again (after the revocation's second).
+    advance(2_000);
     await expect(service.signIn('login', { token: await fake.issueToken('kinds') }, await service.issueChallenge())).resolves.toBeTruthy();
   });
 

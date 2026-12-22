@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { AccessPolicyService, authMiddleware, authorize, isAccessOperation, optionalAuthMiddleware, type AccessPolicyInput, type AuthMiddlewareOptions, type AuthVariables, getAuth, getOptionalAuth } from '@heisei/auth';
 import type { JwtVerifier } from '@heisei/auth';
-import { AccountConflictError, DatabaseIdentityLoader, PostgresAccountRegistry, PostgresBlockMutationStore, PostgresBlockRelationStore, PostgresIdentityRecordStore, PostgresProfileStore, ReportRepository, prepareReportPayload, type AccountRegistry, type BlockMutationStore, type ProfileRecord, type ProfileStore, type ReportStaffReader, type TrustedPostgresExecutor } from '@heisei/database';
+import { AccountConflictError, DatabaseIdentityLoader, EvidenceRejectedError, PostgresAccountRegistry, PostgresBlockMutationStore, PostgresBlockRelationStore, PostgresIdentityRecordStore, PostgresProfileStore, PostgresProviderRevocationStore, ReportRepository, prepareReportPayload, type AccountRegistry, type BlockMutationStore, type ProfileRecord, type ProfileStore, type ReportStaffReader, type TrustedPostgresExecutor } from '@heisei/database';
 import { createQuotaReservationId, QuotaCoordinator, verifiedQuotaActorFromIdentity, type CoordinatorResult, type ReportOutcome, type ReconciliationEvidence, type VerifiedQuotaActor } from '@heisei/domain';
 import { parseAndValidateReportPayload, REPORT_MAX_BODY_BYTES, validateIdempotencyKey, type ValidatedReportPayload } from '@heisei/validation';
 import { updateProfileSchema } from '@heisei/validation';
@@ -16,7 +16,12 @@ export type DatabaseApiOptions = {
   allowedOrigins?: readonly string[];
   /** Test seam; the database wiring always uses PostgresAccountRegistry. */
   accountRegistry?: AccountRegistry;
+  /** Test seam; the database wiring always uses PostgresProviderRevocationStore. */
+  providerRevocations?: ProviderRevocationRequester;
 };
+
+/** Records a durable request to revoke the provider side of every identity of an account. */
+export type ProviderRevocationRequester = Pick<PostgresProviderRevocationStore, 'request'>;
 
 export type ReportRepositoryPort = Pick<ReportRepository, 'createReport'> & { prepareReconciliationEvidence?: ReportRepository['prepareReconciliationEvidence'] };
 
@@ -45,6 +50,7 @@ export type ApiOptions = {
   allowedOrigins?: readonly string[];
   /** Registers an account for a verified external identity. */
   accountRegistry?: AccountRegistry;
+  providerRevocations?: ProviderRevocationRequester;
 };
 
 export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions) {
@@ -121,6 +127,91 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
     } catch (error) {
       if (error instanceof AccountConflictError) return c.json({ error: { code: 'identity_conflict', message: 'The identity cannot be registered' }, requestId }, 409, headers);
       return c.json({ error: { code: 'unavailable', message: 'Registration failed' }, requestId }, 503, headers);
+    }
+  });
+
+  // Records what a verified token proves (the email state) and recomputes the level from the
+  // evidence. Issuer, subject, the email state and both times come only from the verified claims;
+  // the body is never read, so no level, flag or identity can be supplied by a client.
+  app.post('/api/v1/account/evidence', async (c) => {
+    const requestId = crypto.randomUUID();
+    const headers = { 'Cache-Control': 'no-store', 'X-Request-ID': requestId };
+    const registry = options.accountRegistry;
+    if (!registry?.syncEvidence) return c.json({ error: { code: 'unavailable', message: 'Evidence sync is not available' }, requestId }, 503, headers);
+    const token = /^Bearer\s+([^\s]+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    let claims;
+    try {
+      claims = token ? await middlewareOptions.verifier.verify(token) : null;
+    } catch {
+      claims = null;
+    }
+    if (!claims || !claims.iss || !claims.sub || typeof claims.iat !== 'number' || typeof claims.authTime !== 'number') {
+      return c.json({ error: { code: 'unauthorized', message: 'Authentication failed' }, requestId }, 401, headers);
+    }
+    try {
+      const result = await registry.syncEvidence(claims.iss, claims.sub, claims.emailVerified === true, claims.iat, claims.authTime);
+      return c.json({ data: { authLevel: result.authLevel, applied: result.applied }, requestId }, 200, headers);
+    } catch (error) {
+      if (error instanceof EvidenceRejectedError) {
+        const status = error.reason === 'identity_not_found' ? 404 : 403;
+        return c.json({ error: { code: error.reason, message: 'The evidence was not accepted' }, requestId }, status, headers);
+      }
+      return c.json({ error: { code: 'unavailable', message: 'Evidence sync failed' }, requestId }, 503, headers);
+    }
+  });
+
+  // "I am 18 or older". A declaration, not an age verification: it never writes age_verified
+  // and never reaches level 3. Needs a signed-in account with verified email.
+  app.use('/api/v1/account/age-declaration', authMiddleware(middlewareOptions));
+  app.post('/api/v1/account/age-declaration', async (c) => {
+    const { identity } = getAuth(c);
+    const requestId = crypto.randomUUID();
+    const headers = { 'Cache-Control': 'no-store', 'X-Request-ID': requestId };
+    const registry = options.accountRegistry;
+    if (!registry?.declareAge) return c.json({ error: { code: 'unavailable', message: 'Declaration is not available' }, requestId }, 503, headers);
+    const body = (await c.req.json().catch(() => null)) as { over18?: unknown } | null;
+    if (!body || typeof body !== 'object' || typeof body.over18 !== 'boolean' || Object.keys(body).length !== 1) {
+      return c.json({ error: { code: 'invalid_request', message: 'Invalid request' }, requestId }, 400, headers);
+    }
+    // Nothing is recorded for "no"; what happens to such an account is not decided yet.
+    if (!body.over18) return c.json({ error: { code: 'declaration_not_accepted', message: 'The declaration was not accepted' }, requestId }, 422, headers);
+    try {
+      const authLevel = await registry.declareAge(identity.userId);
+      return c.json({ data: { authLevel }, requestId }, 200, headers);
+    } catch (error) {
+      if (error instanceof EvidenceRejectedError) return c.json({ error: { code: error.reason, message: 'The declaration was not accepted' }, requestId }, 403, headers);
+      return c.json({ error: { code: 'unavailable', message: 'Declaration failed' }, requestId }, 503, headers);
+    }
+  });
+
+  // What the account holds, for the account screen. The account id comes from the verified identity.
+  app.use('/api/v1/account/verification-status', authMiddleware(middlewareOptions));
+  app.get('/api/v1/account/verification-status', async (c) => {
+    const { identity } = getAuth(c);
+    const requestId = crypto.randomUUID();
+    const headers = { 'Cache-Control': 'no-store', 'X-Request-ID': requestId };
+    const registry = options.accountRegistry;
+    if (!registry?.evidenceKinds) return c.json({ error: { code: 'unavailable', message: 'Status is not available' }, requestId }, 503, headers);
+    try {
+      return c.json({ data: { authLevel: identity.authLevel, evidence: await registry.evidenceKinds(identity.userId) }, requestId }, 200, headers);
+    } catch {
+      return c.json({ error: { code: 'unavailable', message: 'Status failed' }, requestId }, 503, headers);
+    }
+  });
+
+  // "Log out everywhere": records, durably, that the provider side of this account's identities must
+  // be revoked. The identities come from the database, never from the caller. Repeating is safe.
+  app.use('/api/v1/account/provider-revocation', authMiddleware(middlewareOptions));
+  app.post('/api/v1/account/provider-revocation', async (c) => {
+    const { identity } = getAuth(c);
+    const requestId = crypto.randomUUID();
+    const headers = { 'Cache-Control': 'no-store', 'X-Request-ID': requestId };
+    if (!options.providerRevocations) return c.json({ error: { code: 'unavailable', message: 'Revocation ledger is not available' }, requestId }, 503, headers);
+    try {
+      const recorded = await options.providerRevocations.request(identity.userId, new Date());
+      return c.json({ data: { recorded: recorded.length }, requestId }, 202, headers);
+    } catch {
+      return c.json({ error: { code: 'unavailable', message: 'Revocation could not be recorded' }, requestId }, 503, headers);
     }
   });
 
@@ -391,6 +482,7 @@ export function createApiAppWithDatabase(options: DatabaseApiOptions) {
     reportStaffReader: options.reportStaffReader,
     allowedOrigins: options.allowedOrigins,
     accountRegistry: options.accountRegistry ?? new PostgresAccountRegistry(options.executor),
+    providerRevocations: options.providerRevocations ?? new PostgresProviderRevocationStore(options.executor),
   });
 }
 

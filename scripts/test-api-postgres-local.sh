@@ -86,6 +86,23 @@ expect_eq "RLS enabled on the new tables" "$(query "SELECT string_agg(relname, '
 expect_eq "new roles cannot log in or bypass RLS" "$(query "SELECT count(*) FROM pg_roles WHERE rolname IN ('heisei_registrar','heisei_account_admin') AND NOT rolcanlogin AND NOT rolbypassrls AND NOT rolsuper")" "2"
 expect_eq "no plaintext phone column" "$(query "SELECT count(*) FROM information_schema.columns WHERE table_name = 'phone_claims' AND column_name IN ('phone','phone_number','e164','number')")" "0"
 expect_eq "second run created no duplicate objects" "$(query "SELECT count(*) FROM pg_proc WHERE proname IN ('heisei_register_account','heisei_claim_phone','heisei_set_account_status','heisei_assert_account_active','heisei_backfill_legacy_identities')")" "5"
+# Migration 0010 verification (HEISEI-WEB-004-B-R1): applied on top of 0009 with data in place, twice.
+# 0009 itself is not touched. The fixture user of 0009 keeps its level and evidence.
+policies_before_0010="$(query "SELECT count(*) FROM pg_policies WHERE tablename IN ('profiles','user_verifications','blocks','audit_logs','auth_identities','phone_claims')")"
+profiles_before_0010="$(query "SELECT count(*) FROM profiles")"
+psql_file < "$repo_root/packages/database/drizzle/0010_auth_evidence_and_provider_revocation.sql" >/dev/null
+psql_file < "$repo_root/packages/database/drizzle/0010_auth_evidence_and_provider_revocation.sql" >/dev/null
+expect_eq "0010: existing profile row preserved" "$(query "SELECT display_name || '/' || auth_subject || '/' || auth_level FROM profiles WHERE id = '00000000-0000-4000-8000-0000000000a1'")" "Before 0009/pre-0009-subject/1"
+expect_eq "0010: existing verification preserved" "$(query "SELECT count(*) FROM user_verifications WHERE user_id = '00000000-0000-4000-8000-0000000000a1' AND status = 'verified'")" "1"
+expect_eq "0010: profile count unchanged" "$(query "SELECT count(*) FROM profiles")" "$profiles_before_0010"
+expect_eq "0010: no existing policy changed or added" "$(query "SELECT count(*) FROM pg_policies WHERE tablename IN ('profiles','user_verifications','blocks','audit_logs','auth_identities','phone_claims')")" "$policies_before_0010"
+expect_eq "0010: evidence_at added, nullable, old rows untouched" "$(query "SELECT is_nullable || '/' || (SELECT count(*) FROM user_verifications WHERE evidence_at IS NOT NULL) FROM information_schema.columns WHERE table_name = 'user_verifications' AND column_name = 'evidence_at'")" "YES/0"
+expect_eq "0010: RLS enabled on the revocation ledger and no policy lets anyone read it" "$(query "SELECT (SELECT relrowsecurity FROM pg_class WHERE relname = 'provider_revocations')::text || '/' || (SELECT count(*) FROM pg_policies WHERE tablename = 'provider_revocations')")" "true/0"
+expect_eq "0010: functions exist once each (second run created no duplicates)" "$(query "SELECT count(*) FROM pg_proc WHERE proname IN ('heisei_sync_identity_evidence','heisei_declare_age','heisei_supported_level','heisei_verification_kinds','heisei_request_provider_revocation','heisei_claim_provider_revocations','heisei_complete_provider_revocation','heisei_fail_provider_revocation','heisei_claim_phone')")" "9"
+expect_eq "0010: every new function is SECURITY DEFINER with a fixed search_path" "$(query "SELECT count(*) FROM pg_proc WHERE proname IN ('heisei_sync_identity_evidence','heisei_declare_age','heisei_supported_level','heisei_verification_kinds','heisei_request_provider_revocation','heisei_claim_provider_revocations','heisei_complete_provider_revocation','heisei_fail_provider_revocation','heisei_claim_phone') AND prosecdef AND proconfig::text LIKE '%search_path=public, pg_temp%'")" "9"
+expect_eq "0010: PUBLIC cannot execute the new functions" "$(query "SELECT count(*) FROM pg_proc WHERE proname LIKE 'heisei_%' AND proname IN ('heisei_sync_identity_evidence','heisei_declare_age','heisei_supported_level','heisei_verification_kinds','heisei_request_provider_revocation','heisei_claim_provider_revocations','heisei_complete_provider_revocation','heisei_fail_provider_revocation') AND has_function_privilege('public', oid, 'EXECUTE')")" "0"
+expect_eq "0010: the app role cannot read the revocation ledger or the identity table" "$(query "SELECT has_table_privilege('heisei_app', 'provider_revocations', 'SELECT')::text || '/' || has_table_privilege('heisei_app', 'auth_identities', 'SELECT')::text")" "false/false"
+expect_eq "0010: registrar and account admin hold exactly their own functions" "$(query "SELECT has_function_privilege('heisei_registrar', 'heisei_sync_identity_evidence(text,text,boolean,timestamptz,timestamptz)', 'EXECUTE')::text || '/' || has_function_privilege('heisei_registrar', 'heisei_claim_provider_revocations(integer)', 'EXECUTE')::text || '/' || has_function_privilege('heisei_account_admin', 'heisei_claim_provider_revocations(integer)', 'EXECUTE')::text || '/' || has_function_privilege('heisei_account_admin', 'heisei_sync_identity_evidence(text,text,boolean,timestamptz,timestamptz)', 'EXECUTE')::text")" "true/false/true/false"
 # Remove the pre-0009 fixture so later suites see only their own seed rows.
 query "DELETE FROM user_verifications WHERE user_id = '00000000-0000-4000-8000-0000000000a1'; DELETE FROM profiles WHERE id = '00000000-0000-4000-8000-0000000000a1'" >/dev/null
 psql_file <<'SQL' >/dev/null
@@ -133,11 +150,12 @@ for test_file in \
   tests/report-repository.integration.test.ts \
   tests/report-reconciliation.integration.test.ts \
   tests/account-identity.postgres.integration.test.ts \
-  tests/auth-bff-api.postgres.integration.test.ts; do
+  tests/auth-bff-api.postgres.integration.test.ts \
+  tests/auth-evidence.postgres.integration.test.ts; do
   ( run_real "$test_file" ) || failed_files+=("$test_file")
 done
 if (( ${#failed_files[@]} > 0 )); then
-  echo "FAIL: ${#failed_files[@]} of 5 PostgreSQL integration files failed: ${failed_files[*]}" >&2
+  echo "FAIL: ${#failed_files[@]} of 6 PostgreSQL integration files failed: ${failed_files[*]}" >&2
   exit 1
 fi
 # Stability of the ordered-lock race tests (WEB-004-A-R3): repeat them against the same database. The ordering is
@@ -163,4 +181,4 @@ if (( race_fail > 0 || race_timeout > 0 || race_pass != race_runs )); then
   echo "FAIL: ordered-lock race tests were not stable" >&2
   exit 1
 fi
-echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all five files)"
+echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all six files)"

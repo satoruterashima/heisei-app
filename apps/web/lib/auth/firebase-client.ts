@@ -70,12 +70,14 @@ function mapError(status: number, message: unknown): FirebaseClientError {
 
 export type FirebaseRestClient = ReturnType<typeof createFirebaseRestClient>;
 
-export function createFirebaseRestClient(options: { apiKey: string; fetcher?: typeof fetch; timeoutMs?: number }) {
+export function createFirebaseRestClient(options: { apiKey: string; fetcher?: typeof fetch; timeoutMs?: number; baseUrl?: string }) {
   const { apiKey } = options;
+  // Only a same-origin path is accepted as an override (the local mock); anything else keeps the fixed host.
+  const base = options.baseUrl !== undefined && /^\/api\/test-idp\/v1\/accounts$/u.test(options.baseUrl) ? options.baseUrl : IDENTITY_TOOLKIT;
   const call = async (method: string, body: Record<string, unknown>): Promise<Record<string, unknown>> => {
     let response: Response;
     try {
-      response = await (options.fetcher ?? fetch)(`${IDENTITY_TOOLKIT}:${method}?key=${encodeURIComponent(apiKey)}`, {
+      response = await (options.fetcher ?? fetch)(`${base}:${method}?key=${encodeURIComponent(apiKey)}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),

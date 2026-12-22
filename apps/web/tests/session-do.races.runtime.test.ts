@@ -161,6 +161,8 @@ describe('suspension and Durable Object failure in real workerd', () => {
     expect(await service.authenticate(id)).toBeNull();
     expect(await service.reinstate(accountId, 'partial-2')).toBe('complete');
     expect(await service.authenticate(id)).toBeNull();
+    // A credential from the second of the revocation is refused, so the new sign-in waits for the next second.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
     const fresh = await service.signIn('login', { token: await fake.issueToken('do-partial') }, await service.issueChallenge());
     expect(await service.authenticate(fresh)).not.toBeNull();
   });

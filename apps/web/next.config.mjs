@@ -53,6 +53,7 @@ const nextConfig = {
       // packages/auth/src/firebase.ts (WEB-004-B) imports its two sibling modules the same way.
       './jwt.js': authSrc('jwt.ts'),
       './provider.js': authSrc('provider.ts'),
+      './phone-identity.js': authSrc('phone-identity.ts'),
     },
   },
 };

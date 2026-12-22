@@ -5,7 +5,9 @@
 import { JwksJwtVerifier } from '@heisei/auth/jwt';
 import { AuthProviderError, type AuthProvider, type ExternalAccountState, type ProviderTokens, type RevocationScope, type SignInCredential } from '@heisei/auth/provider';
 
-import type { Account, AccountDirectory, AccountStatusPort } from '../session-service';
+import { highestLevelSupportedBy } from '@heisei/auth/auth-level';
+
+import { AuthError, type Account, type AccountDirectory, type AccountStatusPort, type RevocationLedger } from '../session-service';
 
 export const FAKE_ISSUER = 'https://fake-provider.test';
 export const FAKE_AUDIENCE = 'heisei-test';
@@ -63,7 +65,7 @@ export async function createFakeProvider(options: { now?: () => number; revocati
       if (claims.authTime === undefined) throw new AuthProviderError('rejected');
       return {
         identity: {
-          issuer, subject: claims.sub, authTime: claims.authTime,
+          issuer, subject: claims.sub, authTime: claims.authTime, ...(claims.iat === undefined ? {} : { issuedAt: claims.iat }),
           emailVerified: claims.emailVerified === true, phoneVerified: claims.phoneVerified === true,
         },
         tokens: {
@@ -85,21 +87,96 @@ export async function createFakeProvider(options: { now?: () => number; revocati
   return { provider, issueToken, states, revoked, revokedUsers, verifier };
 }
 
+type Evidence = { kinds: Set<string>; emailAt: number; level: number };
+
+/** The subject and issuer of a token that was already verified; test fixtures only. */
+function claimsOf(token: string): { iss: string; sub: string } {
+  const payload = JSON.parse(atob(token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { iss: string; sub: string };
+  return { iss: payload.iss, sub: payload.sub };
+}
+
+/**
+ * An in-memory account directory that follows the rules of migration 0010: the level is only ever
+ * computed from evidence, newer evidence wins, and a credential older than a recorded revocation
+ * boundary is refused. It is the test double for the database; the real rules are checked against
+ * PostgreSQL in the integration tests.
+ */
 export function memoryAccounts() {
   const byIdentity = new Map<string, Account>();
+  const evidence = new Map<string, Evidence>();
+  const boundaries = new Map<string, number>();
+  const revocationRequests: string[] = [];
   const key = (identity: { issuer: string; subject: string }) => JSON.stringify([identity.issuer, identity.subject]);
+  const evidenceOf = (accountId: string): Evidence => {
+    let held = evidence.get(accountId);
+    if (!held) evidence.set(accountId, (held = { kinds: new Set(), emailAt: 0, level: 0 }));
+    return held;
+  };
+  const accountOf = (token: string) => {
+    const { iss, sub } = claimsOf(token);
+    return byIdentity.get(key({ issuer: iss, subject: sub }));
+  };
+  const recompute = (held: Evidence, raise: boolean) => {
+    const supported = highestLevelSupportedBy(held.kinds);
+    held.level = raise ? Math.max(held.level, supported) : Math.min(held.level, supported);
+  };
   const directory: AccountDirectory = {
     async register(identity) {
       let account = byIdentity.get(key(identity));
       if (!account) {
         account = { id: crypto.randomUUID(), status: 'active' };
         byIdentity.set(key(identity), account);
+        const held = evidenceOf(account.id);
+        if (identity.emailVerified) {
+          held.kinds.add('email_verified');
+          held.emailAt = identity.issuedAt ?? identity.authTime;
+          recompute(held, true);
+        }
       }
       return account;
     },
     async find(identity) { return byIdentity.get(key(identity)) ?? null; },
     async identitiesOf(accountId) {
       return [...byIdentity.entries()].filter(([, account]) => account.id === accountId).map(([id]) => { const [issuer, subject] = JSON.parse(id) as [string, string]; return { issuer, subject }; });
+    },
+    async syncEvidence(identity) {
+      const account = byIdentity.get(key(identity));
+      if (!account) throw new AuthError('not_registered');
+      if (account.status !== 'active') throw new AuthError('account_not_active');
+      const boundary = boundaries.get(key(identity));
+      if (boundary !== undefined && identity.authTime <= Math.floor(boundary / 1000)) throw new AuthError('reauthentication_required');
+      const held = evidenceOf(account.id);
+      const at = identity.issuedAt ?? identity.authTime;
+      if (held.emailAt && at <= held.emailAt) return;
+      held.emailAt = at;
+      if (identity.emailVerified) {
+        held.kinds.add('email_verified');
+        recompute(held, true);
+      } else {
+        held.kinds.delete('email_verified');
+        recompute(held, false);
+      }
+    },
+    async declareAge(token) {
+      const account = accountOf(token);
+      if (!account || account.status !== 'active') throw new AuthError('unauthenticated');
+      const held = evidenceOf(account.id);
+      if (!held.kinds.has('email_verified')) throw new AuthError('email_not_verified');
+      held.kinds.add('age_self_declared');
+      recompute(held, true);
+      return { authLevel: held.level };
+    },
+    async status(token) {
+      const account = accountOf(token);
+      if (!account) throw new AuthError('unauthenticated');
+      const held = evidenceOf(account.id);
+      return { authLevel: held.level, evidence: [...held.kinds].sort() };
+    },
+    async requestRevocation(token, atMs) {
+      const account = accountOf(token);
+      if (!account) throw new Error('revocation_unavailable');
+      revocationRequests.push(account.id);
+      for (const [id, owner] of byIdentity.entries()) if (owner.id === account.id) boundaries.set(id, atMs);
     },
   };
   const status: AccountStatusPort = {
@@ -113,5 +190,45 @@ export function memoryAccounts() {
       return false;
     },
   };
-  return { directory, byIdentity, status };
+  /** Marks an identity's evidence as phone-verified and recomputes the level (what heisei_claim_phone does). */
+  const grantEvidence = (accountId: string, kind: string) => {
+    const held = evidenceOf(accountId);
+    held.kinds.add(kind);
+    recompute(held, true);
+  };
+  return { directory, byIdentity, status, evidence, boundaries, revocationRequests, grantEvidence };
+}
+
+/** In-memory revocation ledger with the semantics of provider_revocations (see migration 0010). */
+export function memoryRevocationLedger(accounts: ReturnType<typeof memoryAccounts>) {
+  type Row = { issuer: string; subject: string; requested: number; completed: number; failures: number };
+  const rows = new Map<string, Row>();
+  const ledger: RevocationLedger & { rows: Map<string, Row>; pending(): Row[] } = {
+    rows,
+    pending: () => [...rows.values()].filter((row) => row.completed < row.requested),
+    async request(accountId, boundary) {
+      const works: Array<{ issuer: string; subject: string; boundary: Date }> = [];
+      for (const [id, account] of accounts.byIdentity.entries()) {
+        if (account.id !== accountId) continue;
+        const [issuer, subject] = JSON.parse(id) as [string, string];
+        const row = rows.get(id) ?? { issuer, subject, requested: 0, completed: 0, failures: 0 };
+        row.requested = Math.max(row.requested, boundary.getTime());
+        rows.set(id, row);
+        accounts.boundaries.set(id, row.requested);
+        works.push({ issuer, subject, boundary: new Date(row.requested) });
+      }
+      return works;
+    },
+    async complete(work) {
+      const row = rows.get(JSON.stringify([work.issuer, work.subject]));
+      if (!row) return false;
+      row.completed = Math.max(row.completed, work.boundary.getTime());
+      return row.completed >= row.requested;
+    },
+    async fail(work) {
+      const row = rows.get(JSON.stringify([work.issuer, work.subject]));
+      if (row) row.failures += 1;
+    },
+  };
+  return ledger;
 }
