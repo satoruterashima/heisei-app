@@ -14,7 +14,7 @@ const KID = 'fake-key-1';
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
 const json = (value: unknown) => encode(new TextEncoder().encode(JSON.stringify(value)));
 
-export async function createFakeProvider(options: { now?: () => number; revocationScope?: RevocationScope; issuer?: string } = {}) {
+export async function createFakeProvider(options: { now?: () => number; revocationScope?: RevocationScope; issuer?: string; revokeUser?: 'ok' | 'fail' } = {}) {
   const issuer = options.issuer ?? FAKE_ISSUER;
   const now = options.now ?? Date.now;
   const pair = await crypto.subtle.generateKey(
@@ -43,6 +43,7 @@ export async function createFakeProvider(options: { now?: () => number; revocati
 
   const states = new Map<string, ExternalAccountState>();
   const revoked: string[] = [];
+  const revokedUsers: string[] = [];
   const tokensFor = async (subject: string, refreshSecret: string): Promise<ProviderTokens> => ({
     upstreamToken: await issueToken(subject),
     upstreamExpiresAt: Math.floor(now() / 1000) + 3600,
@@ -78,9 +79,10 @@ export async function createFakeProvider(options: { now?: () => number; revocati
     },
     async revokeSession(refreshSecret) { revoked.push(refreshSecret); },
     async accountState(subject) { return states.get(subject) ?? 'active'; },
+    ...(options.revokeUser ? { revokeUser: async (subject: string) => { if (options.revokeUser === 'fail') throw new AuthProviderError('unavailable'); revokedUsers.push(subject); } } : {}),
   };
 
-  return { provider, issueToken, states, revoked, verifier };
+  return { provider, issueToken, states, revoked, revokedUsers, verifier };
 }
 
 export function memoryAccounts() {
@@ -96,6 +98,9 @@ export function memoryAccounts() {
       return account;
     },
     async find(identity) { return byIdentity.get(key(identity)) ?? null; },
+    async identitiesOf(accountId) {
+      return [...byIdentity.entries()].filter(([, account]) => account.id === accountId).map(([id]) => { const [issuer, subject] = JSON.parse(id) as [string, string]; return { issuer, subject }; });
+    },
   };
   const status: AccountStatusPort = {
     async setStatus(accountId, next) {

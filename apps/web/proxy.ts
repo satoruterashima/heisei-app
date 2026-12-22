@@ -7,7 +7,7 @@ import { contentSecurityPolicy, createNonce } from './lib/security-headers';
 
 export function proxy(request: NextRequest) {
   const nonce = createNonce();
-  const policy = contentSecurityPolicy(nonce, process.env.NODE_ENV !== 'production');
+  const policy = contentSecurityPolicy(nonce, process.env.NODE_ENV !== 'production', { firebase: process.env.HEISEI_AUTH_PROVIDER === 'firebase' });
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set('x-nonce', nonce);
   requestHeaders.set('content-security-policy', policy);

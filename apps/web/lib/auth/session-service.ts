@@ -17,6 +17,11 @@ export interface AccountDirectory {
    */
   register(identity: ExternalIdentity, token: string): Promise<Account>;
   find(identity: ExternalIdentity, token: string): Promise<Account | null>;
+  /**
+   * The provider identities linked to an account, for provider-side revocation. Optional: a
+   * directory that cannot list them makes a provider-side revocation report 'pending'.
+   */
+  identitiesOf?(accountId: string): Promise<Array<{ issuer: string; subject: string }>>;
 }
 
 /**
@@ -243,10 +248,31 @@ export class SessionService {
     }
   }
 
-  async logoutEverywhere(sessionId: string | undefined): Promise<void> {
+  /**
+   * HEISEI's own revocation (generation change) is the decision and is complete when this returns.
+   * The provider's refresh tokens are revoked as well; if that fails the result is 'pending' and
+   * repeating the call finishes it. Until then the old credentials cannot open a session, because
+   * sign-in refuses a credential older than the revocation.
+   */
+  async logoutEverywhere(sessionId: string | undefined): Promise<PropagationResult> {
     const auth = await this.authenticate(sessionId);
     if (!auth) throw new AuthError('unauthenticated');
     await this.cleanUp(await this.stores.user(auth.accountId).revokeAll());
+    return this.revokeAtProvider(auth.accountId);
+  }
+
+  /** Revokes the provider side of every identity linked to the account. Never throws. */
+  private async revokeAtProvider(accountId: string): Promise<PropagationResult> {
+    const { provider, accounts } = this;
+    if (!provider?.revokeUser) return 'complete';
+    if (!accounts?.identitiesOf) return 'pending';
+    try {
+      const identities = await accounts.identitiesOf(accountId);
+      const results = await Promise.allSettled(identities.map((identity) => provider.revokeUser!(identity.subject)));
+      return results.every((result) => result.status === 'fulfilled') ? 'complete' : 'pending';
+    } catch {
+      return 'pending';
+    }
   }
 
   /**
@@ -273,7 +299,8 @@ export class SessionService {
     for (let attempt = 0; attempt < this.retries; attempt += 1) {
       try {
         await this.cleanUp(await this.stores.user(accountId).setDisabled(status !== 'active'));
-        return 'complete';
+        // A suspension also ends the provider's refresh tokens; lifting one has nothing to undo there.
+        return status === 'active' ? 'complete' : await this.revokeAtProvider(accountId);
       } catch {
         // The database already holds the decision. Try again, then report it as pending.
       }

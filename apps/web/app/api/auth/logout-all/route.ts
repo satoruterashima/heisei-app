@@ -5,8 +5,8 @@ import { sessionCookieName } from '@/lib/session-cookie';
 
 export async function POST(request: NextRequest) {
   return handleMutation(request, async (service) => {
-    await service.logoutEverywhere(readSessionId(request));
-    const response = reply({ data: { authenticated: false } });
+    const providerRevocation = await service.logoutEverywhere(readSessionId(request));
+    const response = reply({ data: { authenticated: false, providerRevocation } });
     clearCookie(response, sessionCookieName());
     return response;
   });

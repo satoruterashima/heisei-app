@@ -22,6 +22,15 @@ describe('content security policy', () => {
     expect(directive(production, 'connect-src')).toBe("connect-src 'self'");
   });
 
+  it('opens only the two Firebase API hosts, and only in connect-src, when Firebase is the provider', () => {
+    const policy = contentSecurityPolicy('abc123', false, { firebase: true });
+    expect(directive(policy, 'connect-src')).toBe("connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com");
+    const others = policy.split('; ').filter((item) => !item.startsWith('connect-src ')).join('; ');
+    expect(others).not.toMatch(/https?:\/\/|\*/u);
+    expect(policy).not.toContain("'unsafe-inline'");
+    expect(policy).not.toContain("'unsafe-eval'");
+  });
+
   it('closes plugins, base tag, form targets and framing', () => {
     expect(production).toContain("object-src 'none'");
     expect(production).toContain("base-uri 'self'");

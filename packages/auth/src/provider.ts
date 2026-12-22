@@ -56,4 +56,9 @@ export interface AuthProvider {
   /** Called only when the provider can revoke just this session. */
   revokeSession(refreshSecret: string): Promise<void>;
   accountState(subject: string): Promise<ExternalAccountState>;
+  /**
+   * Ends every provider-side credential of one user (all devices). Optional: a provider that
+   * can only revoke a session does not offer it. Must be safe to repeat.
+   */
+  revokeUser?(subject: string): Promise<void>;
 }

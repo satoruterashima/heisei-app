@@ -10,7 +10,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./jwt": "./src/jwt.ts",
-    "./provider": "./src/provider.ts"
+    "./provider": "./src/provider.ts",
+    "./firebase": "./src/firebase.ts"
   },
   "dependencies": {
     "hono": "^4.13.16"

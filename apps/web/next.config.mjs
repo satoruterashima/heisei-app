@@ -8,6 +8,7 @@
 // anything outside its detected project root addressed by a fully-resolved path as
 // external. A plain relative-from-apps/web specifier avoids that classification.
 const validationSrc = (file) => `../../packages/validation/src/${file}`;
+const authSrc = (file) => `../../packages/auth/src/${file}`;
 
 // The same list as STATIC_SECURITY_HEADERS in lib/security-headers.ts (kept in sync by
 // tests/security-headers.test.ts), written out because this file cannot import TypeScript.
@@ -49,6 +50,9 @@ const nextConfig = {
     resolveAlias: {
       './report-security.js': validationSrc('report-security.ts'),
       './secret-report-key-provider.js': validationSrc('secret-report-key-provider.ts'),
+      // packages/auth/src/firebase.ts (WEB-004-B) imports its two sibling modules the same way.
+      './jwt.js': authSrc('jwt.ts'),
+      './provider.js': authSrc('provider.ts'),
     },
   },
 };

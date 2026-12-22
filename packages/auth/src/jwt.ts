@@ -38,6 +38,10 @@ export type JwksJwtVerifierOptions = {
   audienceClaim?: 'aud' | 'client_id';
   /** Claims that must have exactly these values, e.g. `{ token_use: 'access' }`. */
   requiredClaims?: Readonly<Record<string, string>>;
+  /** Provider claims to keep verbatim under `claims.extra` (e.g. Firebase `firebase`). Read only after verification. */
+  extraClaims?: readonly string[];
+  /** Some providers (Firebase) mark a verified phone by sending `phone_number` rather than a boolean. */
+  phoneNumberImpliesVerified?: boolean;
   cacheMaxAgeMs?: number;
   fetcher?: typeof fetch;
   now?: () => number;
@@ -178,6 +182,9 @@ export class JwksJwtVerifier implements JwtVerifier {
     const jti = typeof payload.jti === 'string' ? payload.jti : undefined;
     const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
     const email = typeof payload.email === 'string' && payload.email.trim() ? payload.email.trim().toLowerCase() : undefined;
+    const extra = this.config.extraClaims?.length
+      ? Object.fromEntries(this.config.extraClaims.filter((name) => payload[name] !== undefined).map((name) => [name, payload[name]]))
+      : undefined;
     return {
       sub: payload.sub,
       iss: payload.iss,
@@ -189,7 +196,8 @@ export class JwksJwtVerifier implements JwtVerifier {
       ...(jti === undefined ? {} : { jti }),
       ...(authTime === undefined ? {} : { authTime }),
       ...(payload.email_verified === true ? { emailVerified: true } : {}),
-      ...(payload.phone_number_verified === true ? { phoneVerified: true } : {}),
+      ...(payload.phone_number_verified === true || (this.config.phoneNumberImpliesVerified === true && typeof payload.phone_number === 'string' && payload.phone_number.length > 0) ? { phoneVerified: true } : {}),
+      ...(extra === undefined ? {} : { extra }),
     };
   }
 

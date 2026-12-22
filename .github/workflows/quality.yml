@@ -41,7 +41,7 @@ jobs:
         timeout-minutes: 8
         run: |
           pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/web-tests.json"
-          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 86 "web tests"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 117 "web tests"
       - name: Session Durable Objects in real workerd (races, failures, time boundaries)
         timeout-minutes: 8
         run: |
@@ -53,6 +53,8 @@ jobs:
         env:
           APP_ORIGIN: http://127.0.0.1:8787
         run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build:vinext
+      - name: Production build outputs contain no test authentication
+        run: bash scripts/assert-no-test-auth-in-build.sh
       - name: Skipped-test detection self-check
         run: bash scripts/test-run-real.sh
       - name: Durable Objects runtime tests
