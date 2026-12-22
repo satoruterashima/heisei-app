@@ -151,15 +151,31 @@ export class SessionService {
     if (!sessionId || !SESSION_ID.test(sessionId)) return null;
     const sessionKey = await digest(sessionId);
     const session = this.stores.session(sessionKey);
-    const view = await session.read();
-    if (!view) return null;
-    const state = await this.stores.user(view.accountId).current();
-    if (state.disabled || state.generation !== view.generation) {
+    const first = await session.read();
+    if (!first) return null;
+    if (!(await this.accountAllows(first))) {
       await session.destroy();
       return null;
     }
-    if (options.touch !== false) await session.touch();
-    return { ...view, sessionKey };
+    // The session object decides again, in one step, whether it is still alive
+    // (and moves the idle deadline for an operation). A session that ended while
+    // the account was being checked is never reported as authenticated.
+    const live = options.touch !== false ? await session.touch() : await session.read();
+    if (!live) return null;
+    // A suspension or revoke-all that landed during the touch is seen here. The
+    // session and the account live in different objects, so a request already
+    // past this point can still finish: that bounded window is documented in
+    // the session store design (§ in-flight requests).
+    if (live.generation !== first.generation || !(await this.accountAllows(live))) {
+      await session.destroy();
+      return null;
+    }
+    return { ...live, sessionKey };
+  }
+
+  private async accountAllows(view: { accountId: string; generation: number }): Promise<boolean> {
+    const state = await this.stores.user(view.accountId).current();
+    return !state.disabled && state.generation === view.generation;
   }
 
   /** A valid upstream token for server-side calls, refreshing it when needed. */

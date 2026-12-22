@@ -126,9 +126,18 @@ export HEISEI_LOCAL_PG_URL="postgresql://heisei_test_login:local-test@127.0.0.1:
 
 # run_real() fails the build when a suite is skipped or runs no test at all.
 source "$repo_root/scripts/lib/run-real.sh"
-run_real tests/postgres-api.integration.test.ts
-run_real tests/report-repository.integration.test.ts
-run_real tests/report-reconciliation.integration.test.ts
-run_real tests/account-identity.postgres.integration.test.ts
-run_real tests/auth-bff-api.postgres.integration.test.ts
-echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all six files)"
+# Every file runs even if an earlier one fails, so one failure cannot hide the rest.
+failed_files=()
+for test_file in \
+  tests/postgres-api.integration.test.ts \
+  tests/report-repository.integration.test.ts \
+  tests/report-reconciliation.integration.test.ts \
+  tests/account-identity.postgres.integration.test.ts \
+  tests/auth-bff-api.postgres.integration.test.ts; do
+  ( run_real "$test_file" ) || failed_files+=("$test_file")
+done
+if (( ${#failed_files[@]} > 0 )); then
+  echo "FAIL: ${#failed_files[@]} of 5 PostgreSQL integration files failed: ${failed_files[*]}" >&2
+  exit 1
+fi
+echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all five files)"

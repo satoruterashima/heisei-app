@@ -57,17 +57,21 @@ describe.skipIf(!container || !databaseUrl)('BFF -> API -> PostgreSQL identity c
     expect(adminSql(`SELECT count(*) FROM auth_identities WHERE issuer = '${FAKE_ISSUER}' AND subject = '${subject}'`)).toBe('1');
   });
 
-  it('keeps the same subject at different issuers as different accounts', async () => {
+  it('refuses to register a subject already held under another issuer, without merging or taking it over', async () => {
+    // Formal rule for this phase: profiles.auth_subject is unique on its own (migration 0000)
+    // and the RLS policies of 0000/0004 key on it, so the same subject at a second issuer is
+    // rejected rather than bound to the first account. See ADR-0005 "Identity uniqueness".
     const a = await bff(FAKE_ISSUER);
     const b = await bff(OTHER_ISSUER);
     const subject = `shared-${crypto.randomUUID()}`;
     const idA = await a.signIn('register', subject);
-    const idB = await b.signIn('register', subject);
     const accountA = (await a.service.authenticate(idA))?.accountId;
-    const accountB = (await b.service.authenticate(idB))?.accountId;
     expect(accountA).toBeTruthy();
-    expect(accountB).toBeTruthy();
-    expect(accountA).not.toBe(accountB);
+    await expect(b.signIn('register', subject)).rejects.toBeInstanceOf(Error);
+    await expect(b.signIn('login', subject)).rejects.toMatchObject({ code: 'not_registered' });
+    expect(adminSql(`SELECT count(*) FROM auth_identities WHERE subject = '${subject}'`)).toBe('1');
+    expect(adminSql(`SELECT count(*) FROM profiles WHERE auth_subject = '${subject}'`)).toBe('1');
+    expect((await a.service.authenticate(idA))?.accountId).toBe(accountA);
   });
 
   it('creates one account for concurrent registrations of the same identity', async () => {

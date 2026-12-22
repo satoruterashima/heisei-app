@@ -185,6 +185,91 @@ describe('suspension and Durable Object failure in real workerd', () => {
   });
 });
 
+describe('authenticate() when the session ends mid-request, in real workerd', () => {
+  const brief: SessionConfig = { idleMs: 400, absoluteMs: 4_000, challengeMs: 600, signInMaxAgeSeconds: 300 };
+
+  /** Runs a hook once, right after the first read() or touch() of a session returns. */
+  function interposed(hooks: { afterRead?: () => Promise<void>; afterTouch?: () => Promise<void>; failTouch?: boolean }): SessionNamespaces {
+    let readHook = hooks.afterRead;
+    let touchHook = hooks.afterTouch;
+    return {
+      ...stores,
+      session: (key) => {
+        const real = stores.session(key);
+        return {
+          create: (input) => real.create(input),
+          read: async () => {
+            const view = await real.read();
+            const hook = readHook;
+            readHook = undefined;
+            await hook?.();
+            return view;
+          },
+          touch: async () => {
+            if (hooks.failTouch) throw new Error('storage failure');
+            const view = await real.touch();
+            const hook = touchHook;
+            touchHook = undefined;
+            await hook?.();
+            return view;
+          },
+          destroy: () => real.destroy(),
+          beginRefresh: () => real.beginRefresh(),
+          completeRefresh: (ticket, tokens) => real.completeRefresh(ticket, tokens),
+          abortRefresh: (ticket) => real.abortRefresh(ticket),
+          alarm: () => real.alarm(),
+        };
+      },
+    };
+  }
+
+  it('does not report success when the session is logged out between the read and the touch', async () => {
+    let id = '';
+    const { service, register } = build_({ namespaces: interposed({ afterRead: async () => { await service.logout(id); } }) });
+    id = await register('mid-logout');
+    expect(await service.authenticate(id)).toBeNull();
+    expect(await service.authenticate(id)).toBeNull();
+  });
+
+  it('does not report success when the session expires between the read and the touch', async () => {
+    const { service, register } = build_({ config: brief, namespaces: interposed({ afterRead: async () => { await sleep(600); } }) });
+    const id = await register('mid-expiry');
+    expect(await service.authenticate(id)).toBeNull();
+  });
+
+  it('does not report success when logout on every device lands between the read and the touch', async () => {
+    let id = '';
+    const { service, register } = build_({ namespaces: interposed({ afterRead: async () => { await service.logoutEverywhere(id); } }) });
+    id = await register('mid-everywhere');
+    expect(await service.authenticate(id)).toBeNull();
+  });
+
+  it('does not report success when the account is suspended between the read and the touch', async () => {
+    let accountId = '';
+    const { service, register } = build_({ namespaces: interposed({ afterRead: async () => { await service.suspend(accountId, 'mid-suspend-1'); } }) });
+    const id = await register('mid-suspend');
+    accountId = (await build_().service.authenticate(id))!.accountId;
+    expect(await service.authenticate(id)).toBeNull();
+  });
+
+  it('does not report success when the account is suspended right after the touch', async () => {
+    let accountId = '';
+    const { service, register } = build_({ namespaces: interposed({ afterTouch: async () => { await service.suspend(accountId, 'late-suspend-1'); } }) });
+    const id = await register('late-suspend');
+    accountId = (await build_().service.authenticate(id))!.accountId;
+    expect(await service.authenticate(id)).toBeNull();
+    expect(await service.authenticate(id)).toBeNull();
+  });
+
+  it('fails the request, and never authenticates, when the touch call itself fails', async () => {
+    const { service, register } = build_({ namespaces: interposed({ failTouch: true }) });
+    const id = await register('touch-failure');
+    await expect(service.authenticate(id)).rejects.toThrow('storage failure');
+    // Polling and refresh never touch, so they keep working while the touch path is broken.
+    expect(await service.authenticate(id, { touch: false })).not.toBeNull();
+  });
+});
+
 describe('time boundaries in real workerd (scaled)', () => {
   const scaled: SessionConfig = { idleMs: 1_500, absoluteMs: 4_000, challengeMs: 600, signInMaxAgeSeconds: 300 };
 

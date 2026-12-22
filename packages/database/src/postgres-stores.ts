@@ -17,7 +17,7 @@ export interface PostgresQueryExecutor {
 export interface TrustedPostgresExecutor {
   withAuthSubject<T>(subject: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
   /** Identity lookup by verified (issuer, subject). Absent means identity lookups fail closed. */
-  withAuthIdentity?<T>(issuer: string, subject: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
+  withAuthIdentity<T>(issuer: string, subject: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
   /** Account registration through the registrar role; it can only call the registration functions. */
   /** Account status changes; the role can only call heisei_set_account_status. */
   withAccountAdmin?<T>(operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T>;
@@ -345,7 +345,6 @@ export class PostgresIdentityRecordStore implements IdentityRecordStore {
   async findByIdentity(issuer: string, subject: string): Promise<IdentityRecord | null> {
     if (!issuer || issuer.length > 255 || issuer.trim() !== issuer) return null;
     if (!subject || subject.length > 255 || subject.trim() !== subject) return null;
-    if (!this.executor.withAuthIdentity) return null;
     return this.executor.withAuthIdentity(issuer, subject, async (query) => {
       const result = await query.query<IdentityRow>(identitySql, [issuer, subject]);
       const row = result.rows[0];

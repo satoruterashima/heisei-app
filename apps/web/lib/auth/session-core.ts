@@ -53,6 +53,11 @@ const REFRESH_SKEW_MS = 60_000;
 const TOMBSTONE_MS = 24 * 60 * 60 * 1000;
 const KEY = 'session';
 
+function viewOf(session: LiveSession): SessionView {
+  const { accountId, generation, authTime, emailVerified, phoneVerified, absoluteExpiresAt } = session;
+  return { accountId, generation, authTime, emailVerified, phoneVerified, absoluteExpiresAt };
+}
+
 export class SessionActor {
   constructor(private readonly storage: ActorStorage, private readonly now: Clock) {}
 
@@ -69,17 +74,22 @@ export class SessionActor {
   async read(): Promise<SessionView | null> {
     const session = await this.live();
     if (!session) return null;
-    const { accountId, generation, authTime, emailVerified, phoneVerified, absoluteExpiresAt } = session;
-    return { accountId, generation, authTime, emailVerified, phoneVerified, absoluteExpiresAt };
+    return viewOf(session);
   }
 
-  /** Extends the idle deadline of a live session. Never creates one. */
-  async touch(): Promise<void> {
+  /**
+   * Extends the idle deadline of a live session and returns its view, or null
+   * when the session is gone, expired or revoked. Expiry and the extension are
+   * decided inside this one object, so a caller can never be told "ok" about a
+   * session that had already ended.
+   */
+  async touch(): Promise<SessionView | null> {
     const session = await this.live();
-    if (!session) return;
+    if (!session) return null;
     const next = { ...session, lastSeenAt: this.now() };
     await this.storage.put(KEY, next);
     await this.storage.setAlarm(expiresAt(next));
+    return viewOf(next);
   }
 
   /** Idempotent. Returns what was removed so the caller can clean up. */

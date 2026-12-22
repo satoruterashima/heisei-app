@@ -35,3 +35,12 @@
 ## 代替案
 
 Cognito（東京）。国内保存が必須になった場合の候補として比較調査に残す。切り替えには改めて承認が必要。
+
+## Identity uniqueness (WEB-004-A-R2, formal specification)
+
+- **Lookup key**: an account is found only by the verified pair (issuer, subject) through `auth_identities`. A matching subject under a different issuer never authenticates (tested with a valid token of another issuer: 401).
+- **Registration rule in this phase**: `profiles.auth_subject` keeps its global unique index (migration 0000) and the RLS policies of migrations 0000 and 0004 compare it to `app.auth_subject`. Registration therefore refuses a subject that already exists under any issuer (`identity_conflict`, API 409). The second registration is rejected, not merged, and the first account is untouched.
+- **Why independent registration is not allowed yet**: allowing the same subject under two issuers needs a new profile-side key and rewritten policies in 0000/0004 and the report functions. That is a wider RLS change than this fix, and it cannot be verified against the existing report/block suites without a full PostgreSQL run per change. A conservative refusal cannot cause a takeover; an unreviewed policy rewrite could.
+- **Operational impact**: with one Firebase/Identity Platform issuer (the approved plan) a collision cannot occur. Subjects from different providers are not expected to collide in practice.
+- **Future migration (WEB-004-B or later, only if a second issuer is introduced)**: add `profiles.auth_key` = `issuer + '|' + subject` (unique), backfill from `auth_identities`, switch the RLS policies and `withAuthIdentity` to the key, then drop the subject-only unique index. Rollback keeps `auth_subject`.
+- **Never**: merge by email, guess an issuer for legacy rows (only the operator-named backfill), or accept request-body identity claims.

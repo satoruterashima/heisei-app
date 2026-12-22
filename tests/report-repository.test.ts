@@ -40,6 +40,7 @@ describe('ReportRepository failure projection', () => {
     const executor: TrustedPostgresExecutor = {
       withReportWriter: async () => { calls += 1; throw new Error('must not reach database'); },
       withAuthSubject: async () => { throw new Error('not used'); },
+      withAuthIdentity: async () => { throw new Error('not used'); },
       withUserId: async () => { throw new Error('not used'); },
     };
     const result = await new ReportRepository(executor, { ...cryptoAdapter, encryptDescription: async () => null }).createReport(
@@ -56,6 +57,7 @@ describe('ReportRepository failure projection', () => {
         query: async <Row extends Record<string, unknown>>() => ({ rows: [{ result: 'accepted', report_id: '00000000-0000-4000-8000-000000000099' } as unknown as Row] }),
       }),
       withAuthSubject: async () => { throw new Error('not used'); },
+      withAuthIdentity: async () => { throw new Error('not used'); },
       withUserId: async () => { throw new Error('not used'); },
     };
     const result = await new ReportRepository(executor, {
@@ -74,6 +76,7 @@ describe('ReportRepository failure projection', () => {
     const executor: TrustedPostgresExecutor = {
       withReportWriter: async () => { calls += 1; throw new Error('must not reach database'); },
       withAuthSubject: async () => { throw new Error('not used'); },
+      withAuthIdentity: async () => { throw new Error('not used'); },
       withUserId: async () => { throw new Error('not used'); },
     };
     const malformed: ReportCryptoAdapter = {
@@ -98,6 +101,7 @@ describe('ReportRepository failure projection', () => {
       const executor: TrustedPostgresExecutor = {
         withReportWriter: async () => { throw error; },
         withAuthSubject: async () => { throw new Error('not used'); },
+        withAuthIdentity: async () => { throw new Error('not used'); },
         withUserId: async () => { throw new Error('not used'); },
       };
       await expect(new ReportRepository(executor, cryptoAdapter).createReport(
@@ -114,6 +118,7 @@ describe('ReportRepository failure projection', () => {
         throw new UnknownCommitError();
       },
       withAuthSubject: async () => { throw new Error('not used'); },
+      withAuthIdentity: async () => { throw new Error('not used'); },
       withUserId: async () => { throw new Error('not used'); },
     };
     const result = await new ReportRepository(executor, cryptoAdapter).createReport(
@@ -127,6 +132,7 @@ describe('ReportRepository failure projection', () => {
     const executor: TrustedPostgresExecutor = {
       withReportWriter: async () => { throw new Error('private SQL connection details'); },
       withAuthSubject: async () => { throw new Error('not used'); },
+      withAuthIdentity: async () => { throw new Error('not used'); },
       withUserId: async () => { throw new Error('not used'); },
     };
     const result = await new ReportRepository(executor, cryptoAdapter).createReport(

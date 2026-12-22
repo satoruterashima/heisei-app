@@ -71,8 +71,8 @@ async function signedToken(): Promise<{ verifier: JwtVerifier; token: string }> 
 const ISSUER = 'https://issuer.example.test';
 
 describe('PostgreSQL identity and block stores', () => {
-  it('fails closed when the executor cannot look up by issuer and subject', async () => {
-    const legacy: TrustedPostgresExecutor = { withAuthSubject: async (_s, operation) => operation({ query: async () => ({ rows: [identityRow] as never }) }), withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }) };
+  it('never falls back to the subject-only path when the identity lookup finds nothing', async () => {
+    const legacy: TrustedPostgresExecutor = { withAuthSubject: async (_s, operation) => operation({ query: async () => ({ rows: [identityRow] as never }) }), withAuthIdentity: async (_i, _s, operation) => operation({ query: async () => ({ rows: [] }) }), withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }) };
     expect(await new PostgresIdentityRecordStore(legacy).findByIdentity(ISSUER, subject)).toBeNull();
   });
 
@@ -171,6 +171,7 @@ describe('PostgreSQL identity and block stores', () => {
       Object.assign(new Error('foreign key violation'), { code: '23503', constraint });
     const executorForConstraint = (failureAt: 'block' | 'audit', constraint: string): TrustedPostgresExecutor => ({
       withAuthSubject: async (_subject, operation) => operation({ query: async () => ({ rows: [] }) }),
+      withAuthIdentity: async (_i, _subject, operation) => operation({ query: async () => ({ rows: [] }) }),
       withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }),
       withBlockWriter: async (_id, operation) => operation({
         query: async <Row extends Record<string, unknown>>(sql: string) => {
@@ -205,6 +206,7 @@ describe('PostgreSQL identity and block stores', () => {
     const seen: Array<{ sql: string; values: readonly unknown[] }> = [];
     const exec: TrustedPostgresExecutor = {
       withAuthSubject: async (_s, callback) => callback({ query: async () => ({ rows: [] }) }),
+      withAuthIdentity: async (_i, _s, callback) => callback({ query: async () => ({ rows: [] }) }),
       withUserId: async (_s, callback) => callback({ query: async () => ({ rows: [] }) }),
       withBlockWriter: async (_actorForWriter, callback) => callback({
         query: async <Row extends Record<string, unknown>>(sql: string, values: readonly unknown[]) => {
@@ -253,6 +255,7 @@ describe('PostgreSQL identity and block stores', () => {
     const { verifier, token } = await signedToken();
     const outage: TrustedPostgresExecutor = {
       withAuthSubject: async () => { throw new Error('private database state'); },
+      withAuthIdentity: async () => { throw new Error('private database state'); },
       withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }),
     };
     const response = await createApiAppWithDatabase({ verifier, executor: outage }).request('/api/v1/session', {

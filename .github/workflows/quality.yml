@@ -41,12 +41,12 @@ jobs:
         timeout-minutes: 8
         run: |
           pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/web-tests.json"
-          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 80 "web tests"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 86 "web tests"
       - name: Session Durable Objects in real workerd (races, failures, time boundaries)
         timeout-minutes: 8
         run: |
           pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web exec vitest run tests/session-do.runtime.test.ts tests/session-do.races.runtime.test.ts --reporter=json --outputFile="$RUNNER_TEMP/web-do.json"
-          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-do.json" 16 "real-workerd Durable Object tests"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-do.json" 22 "real-workerd Durable Object tests"
       - name: Web production build (Next.js)
         run: pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web run build
       - name: Web production build (vinext, Workers; no deploy)
