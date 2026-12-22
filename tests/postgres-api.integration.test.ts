@@ -47,7 +47,7 @@ function localReportQuota(): QuotaCoordinator {
   return new QuotaCoordinator(new QuotaEngine({ shortWindowMs: 100, shortRequestLimit: 100, longWindowMs: 10_000, longRequestLimit: 100, admissionWindowMs: 10_000, newAdmissionLimit: 20, reservationTtlMs: 5_000, maxActiveReservations: 20, stateRetentionMs: 20_000 }), new DurableObjectQuotaStore(actor, storage, storage, { maxStoredReservations: 32 }), { now: () => Date.now() });
 }
 
-async function signedToken(tokenSubject = subject): Promise<{ verifier: JwksJwtVerifier; token: string }> {
+async function signedToken(tokenSubject = subject, tokenIssuer = 'https://issuer.example.test'): Promise<{ verifier: JwksJwtVerifier; token: string }> {
   const pair = await crypto.subtle.generateKey(
     { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
     true,
@@ -61,12 +61,12 @@ async function signedToken(tokenSubject = subject): Promise<{ verifier: JwksJwtV
     return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '');
   };
   const header = encode(JSON.stringify({ alg: 'RS256', kid: 'integration-key', typ: 'JWT' }));
-  const payload = encode(JSON.stringify({ sub: tokenSubject, iss: 'https://issuer.example.test', aud: 'heisei-api', exp: Math.floor(Date.now() / 1000) + 300 }));
+  const payload = encode(JSON.stringify({ sub: tokenSubject, iss: tokenIssuer, aud: 'heisei-api', exp: Math.floor(Date.now() / 1000) + 300 }));
   const input = `${header}.${payload}`;
   const signature = await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, pair.privateKey, new TextEncoder().encode(input));
   return {
     verifier: new JwksJwtVerifier({
-      issuer: 'https://issuer.example.test', audience: 'heisei-api', jwksUri: 'https://issuer.example.test/jwks',
+      issuer: tokenIssuer, audience: 'heisei-api', jwksUri: `${tokenIssuer}/jwks`,
       fetcher: async () => new Response(JSON.stringify({ keys: [{ ...jwk, kid: 'integration-key', alg: 'RS256' }] })),
     }),
     token: `${input}.${encode(new Uint8Array(signature))}`,
@@ -93,6 +93,14 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
     expect((await response.json()).data.session).toMatchObject({ userId, authLevel: 2, status: 'active' });
   });
 
+  it('rejects a valid token from a different issuer even when the subject matches', async () => {
+    const { verifier, token } = await signedToken(subject, 'https://other-issuer.example.test');
+    const response = await createApiAppWithDatabase({ verifier, executor }).request('/api/v1/session', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.status).toBe(401);
+  });
+
   it('gets and patches only the authenticated user profile through RLS', async () => {
     const { verifier, token } = await signedToken();
     const app = createApiAppWithDatabase({ verifier, executor });
@@ -111,6 +119,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
   it('returns a safe 500 when the own-profile SELECT fails', async () => {
     const failingExecutor: TrustedPostgresExecutor = {
       withAuthSubject: executor.withAuthSubject.bind(executor),
+      withAuthIdentity: executor.withAuthIdentity.bind(executor),
       withUserId: (id, operation) => executor.withUserId!(id, async (query) => operation({
         query: async (text, values) => {
           if (text.includes('FROM profiles') && text.includes('updated_at')) throw new Error('private SQL connection failure');
@@ -144,6 +153,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
   it('rolls back profile changes when the audit insert fails', async () => {
     const failingExecutor: TrustedPostgresExecutor = {
       withAuthSubject: executor.withAuthSubject.bind(executor),
+      withAuthIdentity: executor.withAuthIdentity.bind(executor),
       withUserId: executor.withUserId.bind(executor),
       withProfileWriter: (id, operation) => executor.withProfileWriter!(id, async (query) => operation({
         query: async (text, values) => {
@@ -355,6 +365,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
     expect(recreate.status).toBe(202);
     const failingExecutor: TrustedPostgresExecutor = {
       withAuthSubject: executor.withAuthSubject.bind(executor),
+      withAuthIdentity: executor.withAuthIdentity.bind(executor),
       withUserId: executor.withUserId.bind(executor),
       withBlockWriter: (id, operation) => executor.withBlockWriter!(id, async (query) => operation({
         query: async (text, values) => {
@@ -393,6 +404,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
     const block = adminSql(`SELECT id::text FROM blocks WHERE blocker_id = '${userId}'::uuid AND blocked_id = '${targetId}'::uuid`);
     const failingExecutor: TrustedPostgresExecutor = {
       withAuthSubject: executor.withAuthSubject.bind(executor),
+      withAuthIdentity: executor.withAuthIdentity.bind(executor),
       withUserId: executor.withUserId.bind(executor),
       withBlockWriter: (id, operation) => executor.withBlockWriter!(id, async (query) => operation({
         query: async (text, values) => {
@@ -413,6 +425,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
     adminSql(`DELETE FROM blocks WHERE blocker_id = '${userId}'::uuid AND blocked_id = '${targetId}'::uuid`);
     const failingExecutor: TrustedPostgresExecutor = {
       withAuthSubject: executor.withAuthSubject.bind(executor),
+      withAuthIdentity: executor.withAuthIdentity.bind(executor),
       withUserId: executor.withUserId.bind(executor),
       withBlockWriter: (id, operation) => executor.withBlockWriter!(id, async (query) => operation({
         query: async (text, values) => {
@@ -518,7 +531,7 @@ describe.skipIf(!container || !databaseUrl)('real JWT → Hono → isolated Post
       headers: { authorization: `Bearer ${token}` },
     });
     expect(session.status).toBe(200);
-    const identity = await new PostgresIdentityRecordStore(executor).findByAuthSubject(subject);
+    const identity = await new PostgresIdentityRecordStore(executor).findByIdentity('https://issuer.example.test', subject);
     expect(identity).not.toBeNull();
     const generalRoleRead = await executor.withUserId(userId, (query) => query.query(
       'SELECT id::text AS target_user_id FROM profiles WHERE id = $1::uuid', [targetId],

@@ -1,19 +1,25 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
 
-import { sessionStore } from '@/lib/session-store';
-import { SESSION_COOKIE_NAME } from '@/lib/session-cookie';
+import { handleRead, readSessionId, reply } from '@/lib/auth/http';
+import { getSessionService } from '@/lib/auth/runtime';
 
-// Read-only session-status check. Deliberately returns only a boolean (and, once a
-// real profile/display-name source exists, perhaps a display name) -- never the
-// bearerToken, userId internals, or any other session-record field. The browser must
-// never be able to read anything from this response that it could replay as a
-// credential elsewhere.
+// Returns states only, never ids, tokens or provider data.
 export async function GET(request: NextRequest) {
-  const sessionId = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = sessionId ? await sessionStore.get(sessionId) : null;
-
-  return NextResponse.json(
-    { data: { authenticated: session !== null } },
-    { status: 200, headers: { 'Cache-Control': 'no-store' } }, // never cache a session-status response (design doc section 5 / PWA section 6)
-  );
+  // A runtime without a session store (e.g. `next start`) has no sign-in at all.
+  if (!(await getSessionService())) {
+    return reply({ data: { available: false, testMode: false, authenticated: false, expired: false } });
+  }
+  return handleRead(async (service) => {
+    const sessionId = readSessionId(request);
+    const session = await service.authenticate(sessionId, { touch: false });
+    return reply({
+      data: {
+        available: service.available,
+        testMode: process.env.NODE_ENV !== 'production' && process.env.HEISEI_TEST_AUTH === '1',
+        authenticated: session !== null,
+        expired: session === null && sessionId !== undefined,
+        ...(session ? { emailVerified: session.emailVerified, phoneVerified: session.phoneVerified } : {}),
+      },
+    });
+  });
 }

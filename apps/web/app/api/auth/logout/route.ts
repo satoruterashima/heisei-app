@@ -1,32 +1,16 @@
-import { NextRequest, NextResponse } from 'next/server';
+import type { NextRequest } from 'next/server';
 
-import { sessionStore } from '@/lib/session-store';
-import { SESSION_COOKIE_NAME } from '@/lib/session-cookie';
-import { checkSameOrigin } from '@/lib/origin-guard';
+import { clearCookie, handleMutation, readSessionId, reply } from '@/lib/auth/http';
+import { sessionCookieName } from '@/lib/session-cookie';
 
-// Logout is a state-changing POST, so it goes through the same Origin check every
-// BFF mutation route should use (design doc section 2). APP_ORIGIN must be
-// set at deploy time to the app's own origin; falling back to the request's own Origin
-// here would defeat the check, so an unset env var fails closed instead.
+// Ends this HEISEI session only. The server-side session is destroyed before the
+// cookie is cleared.
 export async function POST(request: NextRequest) {
-  const allowedOrigin = process.env.APP_ORIGIN;
-  if (!allowedOrigin) {
-    return NextResponse.json({ error: { code: 'misconfigured', message: 'APP_ORIGIN is not set' } }, { status: 500 });
-  }
-  const originCheck = checkSameOrigin(request, allowedOrigin);
-  if (!originCheck.ok) {
-    return NextResponse.json({ error: { code: 'forbidden', message: 'Origin check failed' } }, { status: 403 });
-  }
-
-  const sessionId = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  if (sessionId) {
-    // Immediate, strongly-consistent revocation: see session-store.ts's note on why
-    // this store class (and its real Durable-Object-backed replacement) must not be
-    // swapped for an eventually-consistent store like Workers KV.
-    await sessionStore.destroy(sessionId);
-  }
-
-  const response = NextResponse.json({ data: { authenticated: false } }, { status: 200 });
-  response.cookies.delete(SESSION_COOKIE_NAME);
-  return response;
+  return handleMutation(request, async (service) => {
+    const sessionId = readSessionId(request);
+    if (sessionId) await service.logout(sessionId);
+    const response = reply({ data: { authenticated: false } });
+    clearCookie(response, sessionCookieName());
+    return response;
+  });
 }

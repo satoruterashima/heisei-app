@@ -10,7 +10,13 @@ run_real() {
   local file="$1" log
   log="$(mktemp)"
   # Use the runner's existing Corepack/pnpm cache; never assume /workspace exists.
-  if ! pnpm --config.verifyDepsBeforeRun=warn exec vitest run "$file" 2>&1 | tee "$log"; then
+  local run_status=0
+  pnpm --config.verifyDepsBeforeRun=warn exec vitest run "$file" 2>&1 | tee "$log" || run_status=$?
+  # One machine-readable line per file, so the per-file counts are in the CI log.
+  local line
+  line="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^ *Tests ' | tail -1 || true)"
+  echo "RESULT $file :: ${line:-no test summary found}"
+  if [[ "$run_status" -ne 0 ]]; then
     echo "FAIL: $file did not pass" >&2
     rm -f "$log"
     exit 1

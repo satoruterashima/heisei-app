@@ -30,6 +30,7 @@ function executorFor(rows: readonly Record<string, unknown>[]): TrustedPostgresE
   };
   return {
     withAuthSubject: async (_subject, operation) => operation(query),
+    withAuthIdentity: async (_issuer, _subject, operation) => operation(query),
     withUserId: async (_userId, operation) => operation(query),
   };
 }
@@ -67,22 +68,30 @@ async function signedToken(): Promise<{ verifier: JwtVerifier; token: string }> 
   };
 }
 
+const ISSUER = 'https://issuer.example.test';
+
 describe('PostgreSQL identity and block stores', () => {
+  it('never falls back to the subject-only path when the identity lookup finds nothing', async () => {
+    const legacy: TrustedPostgresExecutor = { withAuthSubject: async (_s, operation) => operation({ query: async () => ({ rows: [identityRow] as never }) }), withAuthIdentity: async (_i, _s, operation) => operation({ query: async () => ({ rows: [] }) }), withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }) };
+    expect(await new PostgresIdentityRecordStore(legacy).findByIdentity(ISSUER, subject)).toBeNull();
+  });
+
   it('maps provider subject to internal UUID without trusting JWT authorization fields', async () => {
     const store = new PostgresIdentityRecordStore(executorFor([identityRow]));
-    const identity = await store.findByAuthSubject(subject);
+    const identity = await store.findByIdentity(ISSUER, subject);
     expect(identity).toMatchObject({ authSubject: subject, userId, authLevel: 1, membership: 'free', accountStatus: 'active' });
     expect(identity?.verifications).toEqual([{ kind: 'email_verified', status: 'verified' }]);
   });
 
   it('fails closed on subject mismatch and database errors', async () => {
     const mismatch = new PostgresIdentityRecordStore(executorFor([{ ...identityRow, auth_subject: 'other-subject' }]));
-    expect(await mismatch.findByAuthSubject(subject)).toBeNull();
+    expect(await mismatch.findByIdentity(ISSUER, subject)).toBeNull();
     const outage: TrustedPostgresExecutor = {
       withAuthSubject: async () => { throw new Error('connection details must not escape'); },
+      withAuthIdentity: async () => { throw new Error('connection details must not escape'); },
       withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }),
     };
-    await expect(new PostgresIdentityRecordStore(outage).findByAuthSubject(subject)).rejects.toThrow();
+    await expect(new PostgresIdentityRecordStore(outage).findByIdentity(ISSUER, subject)).rejects.toThrow();
   });
 
   it('reads both block directions inside the actor context', async () => {
@@ -131,7 +140,8 @@ describe('PostgreSQL identity and block stores', () => {
   it('binds actor, target and subject as SQL parameters', async () => {
     const seen: Array<{ sql: string; values: readonly unknown[] }> = [];
     const exec: TrustedPostgresExecutor = {
-      withAuthSubject: async (_s, callback) => callback({
+      withAuthSubject: async () => { throw new Error('identity lookups must not use the subject-only path'); },
+      withAuthIdentity: async (_i, _s, callback) => callback({
         query: async <Row extends Record<string, unknown>>(sql: string, values: readonly unknown[]) => {
           seen.push({ sql, values });
           return { rows: [identityRow] as unknown as readonly Row[] };
@@ -145,11 +155,11 @@ describe('PostgreSQL identity and block stores', () => {
       }),
     };
     const target = '00000000-0000-4000-8000-000000000002';
-    await new PostgresIdentityRecordStore(exec).findByAuthSubject(subject);
+    await new PostgresIdentityRecordStore(exec).findByIdentity(ISSUER, subject);
     await new PostgresBlockRelationStore(exec).findBetween(userId, target);
     expect(seen).toHaveLength(2);
-    expect(seen[0].sql).toContain('$1');
-    expect(seen[0].values).toEqual([subject]);
+    expect(seen[0].sql).toContain('$2');
+    expect(seen[0].values).toEqual([ISSUER, subject]);
     expect(seen[1].sql).toContain('$2');
     expect(seen[1].values).toEqual([userId, target]);
   });
@@ -161,6 +171,7 @@ describe('PostgreSQL identity and block stores', () => {
       Object.assign(new Error('foreign key violation'), { code: '23503', constraint });
     const executorForConstraint = (failureAt: 'block' | 'audit', constraint: string): TrustedPostgresExecutor => ({
       withAuthSubject: async (_subject, operation) => operation({ query: async () => ({ rows: [] }) }),
+      withAuthIdentity: async (_i, _subject, operation) => operation({ query: async () => ({ rows: [] }) }),
       withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }),
       withBlockWriter: async (_id, operation) => operation({
         query: async <Row extends Record<string, unknown>>(sql: string) => {
@@ -195,6 +206,7 @@ describe('PostgreSQL identity and block stores', () => {
     const seen: Array<{ sql: string; values: readonly unknown[] }> = [];
     const exec: TrustedPostgresExecutor = {
       withAuthSubject: async (_s, callback) => callback({ query: async () => ({ rows: [] }) }),
+      withAuthIdentity: async (_i, _s, callback) => callback({ query: async () => ({ rows: [] }) }),
       withUserId: async (_s, callback) => callback({ query: async () => ({ rows: [] }) }),
       withBlockWriter: async (_actorForWriter, callback) => callback({
         query: async <Row extends Record<string, unknown>>(sql: string, values: readonly unknown[]) => {
@@ -243,6 +255,7 @@ describe('PostgreSQL identity and block stores', () => {
     const { verifier, token } = await signedToken();
     const outage: TrustedPostgresExecutor = {
       withAuthSubject: async () => { throw new Error('private database state'); },
+      withAuthIdentity: async () => { throw new Error('private database state'); },
       withUserId: async (_id, operation) => operation({ query: async () => ({ rows: [] }) }),
     };
     const response = await createApiAppWithDatabase({ verifier, executor: outage }).request('/api/v1/session', {

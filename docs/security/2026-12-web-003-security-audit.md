@@ -97,3 +97,29 @@ High/Criticalが残っているため、リポジトリ全体を「脆弱性な�
 全依存では critical 8 / high 75 / moderate 52 / low 17。開発用の`wrangler@3`にもhighがあり、更新は別Issueとする。開発サーバーはネットワークに公開しない。
 
 Next.js、React、vinext、Vite、Wrangler 3.114.17は、2026-12-22時点のGitHub Advisory Databaseで該当0件（`wrangler@3.77.0`はhigh 2件、開発用）。
+
+## 8. 認証基盤追加後の再監査（2026-12-22、HEISEI-WEB-004-A-R1）
+
+`pnpm audit --prod`（HEAD時点のlockfile）: critical 7 / high 63 / moderate 35 / low 10。7.2章の記録（critical 8 / high 75…は全依存、`--prod`は別集計）から、`--prod`の値は同一の依存経路で増減している。件数の差はAdvisory Databaseの更新による。lockfileはWEB-004-Aから変更していない（`miniflare`追加分のみ）。
+
+### 8.1 認証・本番Web/APIに関係するもの
+
+認証基盤で新しく追加したコード（`packages/auth`、`apps/web/lib/auth`、`apps/web/worker`、`apps/api`の登録ルート、`packages/database`のidentity／registry）について、zodとdrizzle-ormの条件を再確認した（再利用ではなく、今回の差分に対するコード検索）。
+
+| 対象 | 発生条件 | 新しい認証コードでの到達性 | 判定 |
+|---|---|---|---|
+| `zod@3.25.76`（GHSA-mrhx-c7xc-m3w5） | 長さ制限の無い配列などのコレクションの検証 | zodを読み込むのは`packages/validation`と`packages/database/schema.ts`のみ。認証コードはzodを使わない。`z.array`／`z.set`／`z.map`／`z.record`は全リポジトリで0件 | 該当しない（条件付き。コレクションのスキーマを追加する前にzod 4へ） |
+| `drizzle-orm@0.30.10`（GHSA-gpj5-g38j-94v9） | 外部入力を識別子・別名として使う | 使用は`schema.ts`のテーブル定義のみ。`db.select`等、`sql.identifier`、`sql.raw`は0件。認証コードの問い合わせは`pg`への固定SQLと引数（`auth_identities`の参照、`heisei_register_account`の呼び出し） | 該当しない（条件付き。drizzleのクエリを使う前に0.45.2以上へ） |
+| `ws`（Expo経由）、`postcss`／`nanoid`／`source-map-js` | `apps/mobile`の開発CLI経由 | `apps/web`・`apps/api`の依存木には含まれない（閉包の比較: `apps/mobile` 961 → 961、`packages/ui` 572、`apps/api` 107） | 本番Web/APIは非該当 |
+
+`apps/web`の本番依存のhigh／criticalは0件。認証に影響するHigh／Criticalは無い。
+
+### 8.2 認証に関係しない残り
+
+`vitest@1`・`tinypool`・`vite@5`系（`packages/testing`、開発）、`tar`・`cross-spawn`・`node-forge`・`@xmldom/xmldom`ほか（`apps/mobile`のExpo CLI）。7.2章の記録と同じで、モバイル公開前の解消が必要。Expo資産の保全指示のため今回も更新していない。依存の一括更新、ワークスペース全体への上限なしoverrideは行っていない。
+
+### 8.3 本番成果物の確認
+
+- 本番ビルド（`next build`、`vinext build`）の配信対象（`.next/static`、`dist/client`）にソースマップは0件。ページが参照する全JS/CSSについて、`sourceMappingURL`の記載と`.map`の取得（HTTP 200）が無いことをHTTPで確認した（`next start`、`vite preview`の両方）。
+- サーバー側（`.next/server`）のソースマップには元ソースの文字列が含まれるが、公開パスに無く、デプロイ対象にもならない（`dist`は0件）。
+- テスト認証の識別子（`test-user:`、`fake-provider.test`、`devSessionService`、`mock-login`、`InMemorySessionStore`）は、本番出力（`.next/server`のソースマップを除く、`.next/static`、`dist`）に存在しない。

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { AccessPolicyService, authMiddleware, authorize, isAccessOperation, optionalAuthMiddleware, type AccessPolicyInput, type AuthMiddlewareOptions, type AuthVariables, getAuth, getOptionalAuth } from '@heisei/auth';
 import type { JwtVerifier } from '@heisei/auth';
-import { DatabaseIdentityLoader, PostgresBlockMutationStore, PostgresBlockRelationStore, PostgresIdentityRecordStore, PostgresProfileStore, ReportRepository, prepareReportPayload, type BlockMutationStore, type ProfileRecord, type ProfileStore, type ReportStaffReader, type TrustedPostgresExecutor } from '@heisei/database';
+import { AccountConflictError, DatabaseIdentityLoader, PostgresAccountRegistry, PostgresBlockMutationStore, PostgresBlockRelationStore, PostgresIdentityRecordStore, PostgresProfileStore, ReportRepository, prepareReportPayload, type AccountRegistry, type BlockMutationStore, type ProfileRecord, type ProfileStore, type ReportStaffReader, type TrustedPostgresExecutor } from '@heisei/database';
 import { createQuotaReservationId, QuotaCoordinator, verifiedQuotaActorFromIdentity, type CoordinatorResult, type ReportOutcome, type ReconciliationEvidence, type VerifiedQuotaActor } from '@heisei/domain';
 import { parseAndValidateReportPayload, REPORT_MAX_BODY_BYTES, validateIdempotencyKey, type ValidatedReportPayload } from '@heisei/validation';
 import { updateProfileSchema } from '@heisei/validation';
@@ -14,6 +14,8 @@ export type DatabaseApiOptions = {
   reportQuota?: ReportQuotaBoundary;
   reportStaffReader?: ReportStaffReader;
   allowedOrigins?: readonly string[];
+  /** Test seam; the database wiring always uses PostgresAccountRegistry. */
+  accountRegistry?: AccountRegistry;
 };
 
 export type ReportRepositoryPort = Pick<ReportRepository, 'createReport'> & { prepareReconciliationEvidence?: ReportRepository['prepareReconciliationEvidence'] };
@@ -41,6 +43,8 @@ export type ApiOptions = {
   reportStaffReader?: ReportStaffReader;
   /** Browser origins allowed by CORS. Empty (the default) allows no cross-origin reads. */
   allowedOrigins?: readonly string[];
+  /** Registers an account for a verified external identity. */
+  accountRegistry?: AccountRegistry;
 };
 
 export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions) {
@@ -93,6 +97,31 @@ export function createApiApp(authOrOptions?: AuthMiddlewareOptions | ApiOptions)
       },
       requestId,
     }, 200, { 'Cache-Control': 'no-store', 'X-Request-ID': requestId });
+  });
+
+  // The caller has a valid token but no account yet, so this route verifies the
+  // token itself. Issuer and subject come only from the verified claims; the
+  // request body is never read.
+  app.post('/api/v1/account/register', async (c) => {
+    const requestId = crypto.randomUUID();
+    const headers = { 'Cache-Control': 'no-store', 'X-Request-ID': requestId };
+    const registry = options.accountRegistry;
+    if (!registry) return c.json({ error: { code: 'unavailable', message: 'Registration is not available' }, requestId }, 503, headers);
+    const token = /^Bearer\s+([^\s]+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    let claims;
+    try {
+      claims = token ? await middlewareOptions.verifier.verify(token) : null;
+    } catch {
+      claims = null;
+    }
+    if (!claims || !claims.iss || !claims.sub) return c.json({ error: { code: 'unauthorized', message: 'Authentication failed' }, requestId }, 401, headers);
+    try {
+      const account = await registry.register(claims.iss, claims.sub, claims.emailVerified === true);
+      return c.json({ data: { account }, requestId }, account.created ? 201 : 200, headers);
+    } catch (error) {
+      if (error instanceof AccountConflictError) return c.json({ error: { code: 'identity_conflict', message: 'The identity cannot be registered' }, requestId }, 409, headers);
+      return c.json({ error: { code: 'unavailable', message: 'Registration failed' }, requestId }, 503, headers);
+    }
   });
 
   app.use('/api/v1/profile', authMiddleware(middlewareOptions));
@@ -361,6 +390,7 @@ export function createApiAppWithDatabase(options: DatabaseApiOptions) {
     reportQuota: options.reportQuota,
     reportStaffReader: options.reportStaffReader,
     allowedOrigins: options.allowedOrigins,
+    accountRegistry: options.accountRegistry ?? new PostgresAccountRegistry(options.executor),
   });
 }
 

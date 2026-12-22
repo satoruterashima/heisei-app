@@ -1,23 +1,35 @@
-// CSRF defense-in-depth for Cookie-authenticated state-changing routes, per
-// docs/architecture/2026-12-web-auth-implementation-plan.md section 2. SameSite=Strict
-// (session-cookie.ts) is the primary defense; this Origin check is the second,
-// independent layer recommended for POST/PUT/PATCH/DELETE route handlers, matching the
-// double-submit pattern already called for in
-// docs/architecture/2026-11-09-web-auth-api-boundary.md section 2.
+// CSRF defence for Cookie-authenticated state-changing routes. SameSite=Strict is
+// the first layer; this explicit Origin check is the second.
 
 export interface OriginCheckResult {
   ok: boolean;
-  reason?: 'missing_origin' | 'mismatched_origin';
+  reason?: 'misconfigured' | 'missing_origin' | 'mismatched_origin';
 }
 
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 /**
- * `allowedOrigin` should be the deployed app's own origin (e.g. from an env var set at
- * deploy time), never derived from the request itself. Returns ok:false if the Origin
- * header is absent or does not exactly match -- callers should fail closed (403).
+ * Accepts only a bare origin, over https, or over http for a local host. Anything
+ * else is treated as unconfigured so that routes fail closed.
  */
-export function checkSameOrigin(request: Request, allowedOrigin: string): OriginCheckResult {
+export function configuredOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.origin !== value) return null;
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && LOCAL_HOSTS.has(url.hostname))) return value;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** `allowedOrigin` comes from deployment configuration, never from the request. */
+export function checkSameOrigin(request: Request, allowedOrigin: string | undefined): OriginCheckResult {
+  const expected = configuredOrigin(allowedOrigin);
+  if (!expected) return { ok: false, reason: 'misconfigured' };
   const origin = request.headers.get('origin');
   if (!origin) return { ok: false, reason: 'missing_origin' };
-  if (origin !== allowedOrigin) return { ok: false, reason: 'mismatched_origin' };
+  if (origin !== expected) return { ok: false, reason: 'mismatched_origin' };
   return { ok: true };
 }

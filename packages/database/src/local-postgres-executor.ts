@@ -23,8 +23,10 @@ const DEFAULT_ROLES = {
   reportStaff: 'heisei_report_staff_reader',
   reportOperator: 'heisei_report_operator',
   visibilityReader: 'heisei_visibility_reader',
+  registrar: 'heisei_registrar',
+  accountAdmin: 'heisei_account_admin',
 } as const;
-type FixedRoles = { app: string; identityWriter: string; profileWriter: string; blockWriter: string; reportWriter: string; reportReconciler: string; reportStaff: string; reportOperator: string; visibilityReader: string };
+type FixedRoles = { app: string; identityWriter: string; profileWriter: string; blockWriter: string; reportWriter: string; reportReconciler: string; reportStaff: string; reportOperator: string; visibilityReader: string; registrar: string; accountAdmin: string };
 
 const SAFE_ROLE = /^[a-z_][a-z0-9_]*$/u;
 
@@ -34,7 +36,7 @@ function quoteRole(role: string): string {
 }
 
 function assertSettingName(name: string): void {
-  if (!/^app\.(?:user_id|auth_subject|visibility_target_id|staff_scope|operator_id)$/u.test(name)) throw new Error('invalid RLS setting');
+  if (!/^app\.(?:user_id|auth_subject|auth_issuer|visibility_target_id|staff_scope|operator_id)$/u.test(name)) throw new Error('invalid RLS setting');
 }
 
 type ConnectedClient = Pick<PoolClient, 'query'> & {
@@ -70,6 +72,8 @@ export class LocalTrustedPostgresExecutor implements TrustedPostgresExecutor {
     quoteRole(this.roles.reportStaff);
     quoteRole(this.roles.reportOperator);
     quoteRole(this.roles.visibilityReader);
+    quoteRole(this.roles.registrar);
+    quoteRole(this.roles.accountAdmin);
     if (options.pool) {
       this.pool = options.pool;
       this.ownsPool = options.ownsPool ?? false;
@@ -87,6 +91,21 @@ export class LocalTrustedPostgresExecutor implements TrustedPostgresExecutor {
       throw new Error('invalid auth subject');
     }
     return this.withTransaction(this.roles.identityWriter, [['app.auth_subject', subject]], operation);
+  }
+
+  async withAuthIdentity<T>(issuer: string, subject: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T> {
+    for (const part of [issuer, subject]) {
+      if (typeof part !== 'string' || !part || part.trim() !== part || part.length > 255) throw new Error('invalid auth identity');
+    }
+    return this.withTransaction(this.roles.identityWriter, [['app.auth_issuer', issuer], ['app.auth_subject', subject]], operation);
+  }
+
+  async withAccountAdmin<T>(operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T> {
+    return this.withTransaction(this.roles.accountAdmin, [], operation);
+  }
+
+  async withRegistrar<T>(operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T> {
+    return this.withTransaction(this.roles.registrar, [], operation);
   }
 
   async withUserId<T>(userId: string, operation: (query: PostgresQueryExecutor) => Promise<T>): Promise<T> {

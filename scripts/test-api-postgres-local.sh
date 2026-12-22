@@ -59,9 +59,38 @@ psql_file < "$repo_root/packages/database/drizzle/0003_report_atomic_boundary_g4
 psql_file < "$repo_root/packages/database/drizzle/0004_report_repository_g4b2.sql" >/dev/null
 psql_file < "$repo_root/packages/database/drizzle/roles.sql" >/dev/null
 psql_file < "$repo_root/packages/database/drizzle/0001_profile_visibility.sql" >/dev/null
+# Migration 0009 verification (HEISEI-WEB-004-A-R1): rows and policies that exist before it
+# must survive it, and it must be safe to apply twice.
+psql_file <<'SQL' >/dev/null
+INSERT INTO profiles (id, username, display_name, auth_subject, auth_level)
+VALUES ('00000000-0000-4000-8000-0000000000a1', 'pre0009-user', 'Before 0009', 'pre-0009-subject', 1);
+INSERT INTO user_verifications (user_id, kind, status, verification_version)
+VALUES ('00000000-0000-4000-8000-0000000000a1', 'email_verified', 'verified', 'pre-0009');
+SQL
+query() { docker exec -i "$container" psql -h 127.0.0.1 -Atq -v ON_ERROR_STOP=1 -U postgres -d heisei_local -c "$1"; }
+expect_eq() { # name actual expected
+  if [[ "$2" != "$3" ]]; then echo "FAIL: 0009 check '$1': expected '$3' but got '$2'" >&2; exit 1; fi
+  echo "PASS: 0009 check '$1'"
+}
+policies_before="$(query "SELECT count(*) FROM pg_policies WHERE tablename IN ('profiles','user_verifications','blocks','audit_logs')")"
+profiles_before="$(query "SELECT count(*) FROM profiles")"
+# Applied twice to verify that the migration can be re-run.
+psql_file < "$repo_root/packages/database/drizzle/0009_account_identity.sql" >/dev/null
+psql_file < "$repo_root/packages/database/drizzle/0009_account_identity.sql" >/dev/null
+expect_eq "existing profile row preserved" "$(query "SELECT display_name || '/' || auth_subject || '/' || auth_level FROM profiles WHERE id = '00000000-0000-4000-8000-0000000000a1'")" "Before 0009/pre-0009-subject/1"
+expect_eq "existing verification preserved" "$(query "SELECT count(*) FROM user_verifications WHERE user_id = '00000000-0000-4000-8000-0000000000a1' AND status = 'verified'")" "1"
+expect_eq "profile count unchanged" "$(query "SELECT count(*) FROM profiles")" "$profiles_before"
+expect_eq "existing policies unchanged" "$(query "SELECT count(*) FROM pg_policies WHERE tablename IN ('profiles','user_verifications','blocks','audit_logs')")" "$policies_before"
+expect_eq "legacy row is not mapped by guessing" "$(query "SELECT count(*) FROM auth_identities WHERE user_id = '00000000-0000-4000-8000-0000000000a1'")" "0"
+expect_eq "RLS enabled on the new tables" "$(query "SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class WHERE relname IN ('auth_identities','phone_claims') AND relrowsecurity")" "auth_identities,phone_claims"
+expect_eq "new roles cannot log in or bypass RLS" "$(query "SELECT count(*) FROM pg_roles WHERE rolname IN ('heisei_registrar','heisei_account_admin') AND NOT rolcanlogin AND NOT rolbypassrls AND NOT rolsuper")" "2"
+expect_eq "no plaintext phone column" "$(query "SELECT count(*) FROM information_schema.columns WHERE table_name = 'phone_claims' AND column_name IN ('phone','phone_number','e164','number')")" "0"
+expect_eq "second run created no duplicate objects" "$(query "SELECT count(*) FROM pg_proc WHERE proname IN ('heisei_register_account','heisei_claim_phone','heisei_set_account_status','heisei_assert_account_active','heisei_backfill_legacy_identities')")" "5"
+# Remove the pre-0009 fixture so later suites see only their own seed rows.
+query "DELETE FROM user_verifications WHERE user_id = '00000000-0000-4000-8000-0000000000a1'; DELETE FROM profiles WHERE id = '00000000-0000-4000-8000-0000000000a1'" >/dev/null
 psql_file <<'SQL' >/dev/null
 CREATE ROLE heisei_test_login LOGIN PASSWORD 'local-test' NOSUPERUSER NOBYPASSRLS;
-GRANT heisei_app, heisei_identity_writer, heisei_profile_writer, heisei_block_writer, heisei_visibility_reader, heisei_report_writer, heisei_report_reconciler TO heisei_test_login;
+GRANT heisei_app, heisei_identity_writer, heisei_profile_writer, heisei_block_writer, heisei_visibility_reader, heisei_report_writer, heisei_report_reconciler, heisei_registrar, heisei_account_admin TO heisei_test_login;
 CREATE ROLE heisei_app_login LOGIN PASSWORD 'local-app' NOSUPERUSER NOBYPASSRLS;
 CREATE ROLE heisei_identity_login LOGIN PASSWORD 'local-identity' NOSUPERUSER NOBYPASSRLS;
 GRANT heisei_app TO heisei_app_login;
@@ -73,6 +102,9 @@ VALUES
  ('00000000-0000-4000-8000-000000000002', 'integration-two', 'Integration Two', 'integration-subject-2', 2, 'public'),
  ('00000000-0000-4000-8000-000000000003', 'integration-three', 'Integration Three', 'integration-subject-3', 2, 'public'),
  ('00000000-0000-4000-8000-000000000004', 'integration-four', 'Integration Four', 'integration-subject-4', 2, 'public');
+-- The API looks accounts up by (issuer, subject); these rows use the test issuer.
+INSERT INTO auth_identities (issuer, subject, user_id)
+SELECT 'https://issuer.example.test', auth_subject, id FROM profiles WHERE auth_subject LIKE 'integration-subject-%';
 INSERT INTO user_verifications (user_id, kind, status, verification_version)
 VALUES ('00000000-0000-4000-8000-000000000001', 'email_verified', 'verified', '003e-test');
 INSERT INTO user_verifications (user_id, kind, status, verification_version)
@@ -94,7 +126,41 @@ export HEISEI_LOCAL_PG_URL="postgresql://heisei_test_login:local-test@127.0.0.1:
 
 # run_real() fails the build when a suite is skipped or runs no test at all.
 source "$repo_root/scripts/lib/run-real.sh"
-run_real tests/postgres-api.integration.test.ts
-run_real tests/report-repository.integration.test.ts
-run_real tests/report-reconciliation.integration.test.ts
-echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all three files)"
+# Every file runs even if an earlier one fails, so one failure cannot hide the rest.
+failed_files=()
+for test_file in \
+  tests/postgres-api.integration.test.ts \
+  tests/report-repository.integration.test.ts \
+  tests/report-reconciliation.integration.test.ts \
+  tests/account-identity.postgres.integration.test.ts \
+  tests/auth-bff-api.postgres.integration.test.ts; do
+  ( run_real "$test_file" ) || failed_files+=("$test_file")
+done
+if (( ${#failed_files[@]} > 0 )); then
+  echo "FAIL: ${#failed_files[@]} of 5 PostgreSQL integration files failed: ${failed_files[*]}" >&2
+  exit 1
+fi
+# Stability of the ordered-lock race tests (WEB-004-A-R3): repeat them against the same database. The ordering is
+# controlled by pg_blocking_pids inside the tests, so a repeat is a check for hangs and leaks, not a retry to get a pass.
+race_runs="${HEISEI_RACE_REPEAT:-20}"
+race_pass=0; race_fail=0; race_timeout=0
+for ((run = 1; run <= race_runs; run++)); do
+  race_log="$(mktemp)"
+  race_status=0
+  pnpm --config.verifyDepsBeforeRun=warn exec vitest run tests/account-identity.postgres.integration.test.ts -t 'account status and guarded writes' >"$race_log" 2>&1 || race_status=$?
+  race_line="$(sed 's/\x1b\[[0-9;]*m//g' "$race_log" | grep -E '^ *Tests ' | tail -1 || true)"
+  if grep -qiE 'timed out' "$race_log"; then race_timeout=$((race_timeout + 1)); fi
+  if [[ "$race_status" -eq 0 ]] && grep -qE '[1-9][0-9]* passed' "$race_log" && ! grep -qE '[1-9][0-9]* failed' "$race_log"; then
+    race_pass=$((race_pass + 1))
+  else
+    race_fail=$((race_fail + 1)); sed 's/\x1b\[[0-9;]*m//g' "$race_log" | tail -60
+  fi
+  echo "RACE run $run/$race_runs :: ${race_line:-no test summary found}"
+  rm -f "$race_log"
+done
+echo "RACE SUMMARY runs=$race_runs passed=$race_pass failed=$race_fail timeouts=$race_timeout"
+if (( race_fail > 0 || race_timeout > 0 || race_pass != race_runs )); then
+  echo "FAIL: ordered-lock race tests were not stable" >&2
+  exit 1
+fi
+echo "PASS: real JWT → Hono → isolated PostgreSQL integration (verified: zero skipped tests across all five files)"

@@ -1,26 +1,26 @@
-// Cookie attributes per docs/architecture/2026-12-web-auth-implementation-plan.md
-// section 1. The cookie value is always an opaque session id (crypto.randomUUID()),
-// never a JWT or any other credential -- see session-store.ts.
+// Session cookie attributes. The value is always an opaque random id, never a JWT
+// or any other provider credential.
 
-export const SESSION_COOKIE_NAME = 'heisei_session';
+import { configuredOrigin } from './origin-guard';
 
-export interface SessionCookieOptions {
-  maxAgeSeconds: number;
-  /** Set to false only for local http:// development; never in a real deployment. */
-  secure: boolean;
+export const CHALLENGE_COOKIE_NAME = 'heisei_challenge';
+
+/** Over https the __Host- prefix pins the cookie to this exact host and path "/". */
+export function sessionCookieName(appOrigin: string | undefined = process.env.APP_ORIGIN): string {
+  return isSecure(appOrigin) ? '__Host-heisei_session' : 'heisei_session';
 }
 
-export function sessionCookieAttributes({ maxAgeSeconds, secure }: SessionCookieOptions) {
+export function cookieAttributes(maxAgeSeconds: number, appOrigin: string | undefined = process.env.APP_ORIGIN) {
   return {
     httpOnly: true,
-    secure,
+    secure: isSecure(appOrigin),
     sameSite: 'strict' as const,
     path: '/',
     maxAge: maxAgeSeconds,
   };
 }
 
-/** `secure` defaults to true; callers running under plain http (local dev only) pass false explicitly. */
-export function defaultSessionCookieOptions(maxAgeSeconds: number, secure = true): SessionCookieOptions {
-  return { maxAgeSeconds, secure };
+/** Only an explicitly configured local http origin turns Secure off. */
+function isSecure(appOrigin: string | undefined): boolean {
+  return !configuredOrigin(appOrigin)?.startsWith('http:');
 }

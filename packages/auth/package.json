@@ -7,6 +7,11 @@
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
+  "exports": {
+    ".": "./src/index.ts",
+    "./jwt": "./src/jwt.ts",
+    "./provider": "./src/provider.ts"
+  },
   "dependencies": {
     "hono": "^4.13.16"
   },
