@@ -21,7 +21,7 @@ async function setup(options: { admin?: FirebaseAdminPort; ledger?: boolean } = 
   const now = () => time;
   const fixture = await createFirebaseFixture({ now, ...(options.admin ? { admin: options.admin } : {}) });
   const accounts = memoryAccounts();
-  const ledger = options.ledger ? memoryRevocationLedger(accounts) : null;
+  const ledger = options.ledger ? memoryRevocationLedger(accounts, now) : null;
   const service = new SessionService(memoryStores(now).namespaces, fixture.provider, accounts.directory, config, now, accounts.status, 3, ledger);
   const enter = async (mode: 'login' | 'register', token: string, refreshSecret?: string) =>
     service.signIn(mode, { token, ...(refreshSecret ? { refreshSecret } : {}) }, await service.issueChallenge());
@@ -122,7 +122,7 @@ describe('provider-side revocation', () => {
       async lookup() { return { disabled: false }; },
       async revokeRefreshTokens(uid) { calls.push(uid); if (failing) throw new Error('down'); },
     };
-    const { service, fixture, ledger, enter } = await setup({ admin, ledger: true });
+    const { service, fixture, ledger, enter, advance } = await setup({ admin, ledger: true });
     const id = await enter('register', await fixture.issueToken('uid-1'), 'rt:uid-1:one');
     const accountId = (await service.authenticate(id))!.accountId;
     expect(await service.suspend(accountId, 'req-1')).toBe('pending');
@@ -132,10 +132,8 @@ describe('provider-side revocation', () => {
     expect(await service.authenticate(id)).toBeNull();
     // A worker finishes it later.
     failing = false;
-    const result = await runProviderRevocationBatch({
-      claimPending: async () => ledger!.pending().map((row) => ({ issuer: row.issuer, subject: row.subject, boundary: new Date(row.requested) })),
-      complete: ledger!.complete, fail: ledger!.fail,
-    }, fixture.provider);
+    advance(11_000); // the failed attempt waits before the row is offered again
+    const result = await runProviderRevocationBatch(ledger!, fixture.provider);
     expect(result).toMatchObject({ attempted: 1, completed: 1, failed: 0 });
     expect(ledger!.pending()).toHaveLength(0);
     expect(calls).toEqual(['uid-1', 'uid-1']);
@@ -149,7 +147,8 @@ describe('provider-side revocation', () => {
     const early = await ledger!.request(accountId, new Date(clock() - 20_000));
     advance(1_000);
     await ledger!.request(accountId, new Date(clock()));
-    expect(await ledger!.complete(early[0]!)).toBe(false);
+    // The newer request ended the lease of the older one: its completion is refused, not applied.
+    await expect(ledger!.complete(early[0]!)).rejects.toMatchObject({ name: 'LeaseLostError' });
     expect(ledger!.pending()).toHaveLength(1);
     expect(accounts.boundaries.size).toBe(1);
   });

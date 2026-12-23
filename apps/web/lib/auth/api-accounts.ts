@@ -79,6 +79,9 @@ export function apiAccountDirectory(options: { baseUrl: string; fetcher?: Fetche
     async requestRevocation(token: string) {
       const response = await send('/api/v1/account/provider-revocation', { method: 'POST', token });
       if (!response.ok) throw new Error('revocation_unavailable');
+      // 202 with nothing recorded means the account had no identity row to revoke: not a recorded request.
+      const body = (await response.json().catch(() => null)) as { data?: { recorded?: unknown } } | null;
+      if (typeof body?.data?.recorded !== 'number' || body.data.recorded < 1) throw new Error('revocation_not_recorded');
     },
   };
 }

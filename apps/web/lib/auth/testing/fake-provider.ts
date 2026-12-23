@@ -46,6 +46,8 @@ export async function createFakeProvider(options: { now?: () => number; revocati
   const states = new Map<string, ExternalAccountState>();
   const revoked: string[] = [];
   const revokedUsers: string[] = [];
+  /** Every call of revokeUser, successful or not (a spy: proves whether the provider was really asked). */
+  const revokeUserCalls: string[] = [];
   const tokensFor = async (subject: string, refreshSecret: string): Promise<ProviderTokens> => ({
     upstreamToken: await issueToken(subject),
     upstreamExpiresAt: Math.floor(now() / 1000) + 3600,
@@ -81,10 +83,10 @@ export async function createFakeProvider(options: { now?: () => number; revocati
     },
     async revokeSession(refreshSecret) { revoked.push(refreshSecret); },
     async accountState(subject) { return states.get(subject) ?? 'active'; },
-    ...(options.revokeUser ? { revokeUser: async (subject: string) => { if (options.revokeUser === 'fail') throw new AuthProviderError('unavailable'); revokedUsers.push(subject); } } : {}),
+    ...(options.revokeUser ? { revokeUser: async (subject: string) => { revokeUserCalls.push(subject); if (options.revokeUser === 'fail') throw new AuthProviderError('unavailable'); revokedUsers.push(subject); } } : {}),
   };
 
-  return { provider, issueToken, states, revoked, revokedUsers, verifier };
+  return { provider, issueToken, states, revoked, revokedUsers, revokeUserCalls, verifier };
 }
 
 type Evidence = { kinds: Set<string>; emailAt: number; level: number };
@@ -101,7 +103,7 @@ function claimsOf(token: string): { iss: string; sub: string } {
  * boundary is refused. It is the test double for the database; the real rules are checked against
  * PostgreSQL in the integration tests.
  */
-export function memoryAccounts() {
+export function memoryAccounts(options: { failRevocationRequests?: () => boolean } = {}) {
   const byIdentity = new Map<string, Account>();
   const evidence = new Map<string, Evidence>();
   const boundaries = new Map<string, number>();
@@ -173,6 +175,7 @@ export function memoryAccounts() {
       return { authLevel: held.level, evidence: [...held.kinds].sort() };
     },
     async requestRevocation(token, atMs) {
+      if (options.failRevocationRequests?.()) throw new Error('revocation_unavailable');
       const account = accountOf(token);
       if (!account) throw new Error('revocation_unavailable');
       revocationRequests.push(account.id);
@@ -199,35 +202,78 @@ export function memoryAccounts() {
   return { directory, byIdentity, status, evidence, boundaries, revocationRequests, grantEvidence };
 }
 
-/** In-memory revocation ledger with the semantics of provider_revocations (see migration 0010). */
-export function memoryRevocationLedger(accounts: ReturnType<typeof memoryAccounts>) {
-  type Row = { issuer: string; subject: string; requested: number; completed: number; failures: number };
+const LEASE_MS = 60_000;
+const lostLease = () => Object.assign(new Error('lease_lost'), { name: 'LeaseLostError' });
+
+/**
+ * In-memory revocation ledger with the semantics of provider_revocations (migrations 0010 and 0011):
+ * leases with a fencing token, a newer request ends the lease in flight, completion needs the current
+ * token and a live lease, and a failure backs off. The real rules are checked against PostgreSQL.
+ */
+export function memoryRevocationLedger(accounts: ReturnType<typeof memoryAccounts>, now: () => number = Date.now) {
+  type Row = { issuer: string; subject: string; requested: number; completed: number; failures: number; attempts: number; nextAttemptAt: number; leaseUntil: number; attemptId: string | null };
   const rows = new Map<string, Row>();
-  const ledger: RevocationLedger & { rows: Map<string, Row>; pending(): Row[] } = {
-    rows,
-    pending: () => [...rows.values()].filter((row) => row.completed < row.requested),
-    async request(accountId, boundary) {
-      const works: Array<{ issuer: string; subject: string; boundary: Date }> = [];
+  let counter = 0;
+  const token = () => `attempt-${(counter += 1)}`;
+  const toWork = (row: Row, attemptId: string | null) => ({ issuer: row.issuer, subject: row.subject, boundary: new Date(row.requested), attemptId });
+  const pendingRow = (row: Row) => row.completed < row.requested;
+  const doRequest = async (accountId: string, boundary: Date, takeLease: boolean) => {
+      const works = [];
       for (const [id, account] of accounts.byIdentity.entries()) {
         if (account.id !== accountId) continue;
         const [issuer, subject] = JSON.parse(id) as [string, string];
-        const row = rows.get(id) ?? { issuer, subject, requested: 0, completed: 0, failures: 0 };
+        const row = rows.get(id) ?? { issuer, subject, requested: 0, completed: 0, failures: 0, attempts: 0, nextAttemptAt: 0, leaseUntil: 0, attemptId: null };
+        const newer = boundary.getTime() > row.requested;
         row.requested = Math.max(row.requested, boundary.getTime());
+        if (newer) { row.attempts = 0; row.nextAttemptAt = now(); }
+        const free = row.leaseUntil <= now();
+        let mine: string | null = null;
+        if (takeLease && (newer || free)) { mine = token(); row.attemptId = mine; row.leaseUntil = now() + LEASE_MS; }
+        else if (newer) { row.attemptId = null; row.leaseUntil = 0; }
         rows.set(id, row);
         accounts.boundaries.set(id, row.requested);
-        works.push({ issuer, subject, boundary: new Date(row.requested) });
+        works.push(toWork(row, mine));
       }
       return works;
+  };
+  const ledger: RevocationLedger & {
+    rows: Map<string, Row>;
+    pending(): Row[];
+    claimPending(limit: number): Promise<Array<{ issuer: string; subject: string; boundary: Date; attemptId: string | null }>>;
+    requestRecordOnly(accountId: string, boundary: Date): Promise<Array<{ issuer: string; subject: string; boundary: Date; attemptId: string | null }>>;
+  } = {
+    rows,
+    pending: () => [...rows.values()].filter(pendingRow),
+    request: (accountId, boundary) => doRequest(accountId, boundary, true),
+    requestRecordOnly: (accountId, boundary) => doRequest(accountId, boundary, false),
+    async claimPending(limit) {
+      const out = [];
+      for (const row of rows.values()) {
+        if (out.length >= limit) break;
+        if (!pendingRow(row) || row.nextAttemptAt > now() || row.leaseUntil > now()) continue;
+        row.attempts += 1;
+        row.attemptId = token();
+        row.leaseUntil = now() + LEASE_MS;
+        out.push(toWork(row, row.attemptId));
+      }
+      return out;
     },
     async complete(work) {
       const row = rows.get(JSON.stringify([work.issuer, work.subject]));
-      if (!row) return false;
-      row.completed = Math.max(row.completed, work.boundary.getTime());
-      return row.completed >= row.requested;
+      if (!row || !work.attemptId || row.attemptId !== work.attemptId || row.leaseUntil <= now()) throw lostLease();
+      row.completed = Math.max(row.completed, Math.min(work.boundary.getTime(), row.requested));
+      row.leaseUntil = 0;
+      row.attemptId = null;
+      if (!pendingRow(row)) row.attempts = 0;
+      return !pendingRow(row);
     },
     async fail(work) {
       const row = rows.get(JSON.stringify([work.issuer, work.subject]));
-      if (row) row.failures += 1;
+      if (!row || !work.attemptId || row.attemptId !== work.attemptId) throw lostLease();
+      row.failures += 1;
+      row.leaseUntil = 0;
+      row.attemptId = null;
+      row.nextAttemptAt = now() + Math.min(3_600_000, 10_000 * 2 ** (Math.min(Math.max(row.attempts, 1), 10) - 1));
     },
   };
   return ledger;

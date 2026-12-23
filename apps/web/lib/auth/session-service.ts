@@ -43,10 +43,17 @@ export interface AccountDirectory {
  * The durable ledger of provider-side revocations. It holds no token. A runtime that has direct
  * database access (the operator side) supplies it; the BFF goes through AccountDirectory instead.
  */
+export type RevocationWorkItem = { issuer: string; subject: string; boundary: Date; attemptId: string | null };
 export interface RevocationLedger {
-  request(accountId: string, boundary: Date): Promise<Array<{ issuer: string; subject: string; boundary: Date }>>;
-  complete(work: { issuer: string; subject: string; boundary: Date }): Promise<boolean>;
-  fail(work: { issuer: string; subject: string }): Promise<void>;
+  /**
+   * Records the request for every identity of the account and takes the lease for the rows nobody
+   * else holds (attemptId set); a row held by another worker comes back with attemptId null. An empty
+   * list means the account has no identity to revoke (not a success: see revokeAtProvider).
+   */
+  request(accountId: string, boundary: Date): Promise<RevocationWorkItem[]>;
+  /** True when nothing is pending any more. Throws a lease-lost error for a stale lease (nothing changed). */
+  complete(work: RevocationWorkItem): Promise<boolean>;
+  fail(work: RevocationWorkItem): Promise<void>;
 }
 
 /**
@@ -289,22 +296,35 @@ export class SessionService {
   async logoutEverywhere(sessionId: string | undefined): Promise<PropagationResult> {
     const auth = await this.authenticate(sessionId);
     if (!auth) throw new AuthError('unauthenticated');
-    // The durable request is written first, while the session can still speak for the account.
-    // If it cannot be written the HEISEI revocation still happens; the result is then 'pending'.
-    await this.recordRevocation(sessionId);
-    await this.cleanUp(await this.stores.user(auth.accountId).revokeAll());
-    return this.revokeAtProvider(auth.accountId);
+    // Three steps, none of which is atomic with the others (they live in different systems):
+    //  1. the durable request (database), written while the session can still speak for the account;
+    //  2. the generation bump in the session objects (HEISEI's own revocation: the decision);
+    //  3. the provider call, with a lease, so a failure or a crash leaves work for a retry.
+    // A failure of 1 does not stop 2: HEISEI's revocation (and the refusal of older credentials, which
+    // rests on 2) must not depend on the ledger. But then nothing durable tells a worker to finish step 3,
+    // so the result is 'pending' however step 3 went. Recovery: repeating "log out everywhere" after a
+    // new sign-in records it again (it is idempotent); an operator can request it for the account with
+    // heisei_request_provider_revocation. A failure of 2 is an error: nothing is reported as done.
+    const recorded = await this.recordRevocation(sessionId);
+    const sessionsRevoked = await this.cleanUp(await this.stores.user(auth.accountId).revokeAll());
+    const provider = await this.revokeAtProvider(auth.accountId);
+    return recorded !== 'failed' && sessionsRevoked && provider === 'complete' ? 'complete' : 'pending';
   }
 
-  private async recordRevocation(sessionId: string | undefined): Promise<boolean> {
+  /** 'unsupported': this directory has no ledger to write to. 'failed': it has one and the write did not succeed. */
+  private async recordRevocation(sessionId: string | undefined): Promise<'recorded' | 'failed' | 'unsupported'> {
     const request = this.accounts?.requestRevocation;
-    if (!request || !sessionId) return false;
-    try {
-      await request.call(this.accounts, await this.upstreamToken(sessionId), this.now());
-      return true;
-    } catch {
-      return false;
+    if (!request) return 'unsupported';
+    if (!sessionId) return 'failed';
+    for (let attempt = 0; attempt < this.retries; attempt += 1) {
+      try {
+        await request.call(this.accounts, await this.upstreamToken(sessionId), this.now());
+        return 'recorded';
+      } catch {
+        // try again, then give up: the caller reports 'pending'
+      }
     }
+    return 'failed';
   }
 
   /**
@@ -345,22 +365,48 @@ export class SessionService {
     return status.call(this.accounts, await this.upstreamToken(sessionId));
   }
 
-  /** Revokes the provider side of every identity linked to the account. Never throws. */
+  /**
+   * Revokes the provider side of every identity linked to the account. Never throws.
+   * 'complete' means the provider confirmed it for every identity (or, for a provider that only
+   * revokes per session, that is done by cleanUp and this has nothing to add). Anything else is
+   * 'pending': a missing capability (no administrator port), a failed call, a row another worker
+   * holds, and also an empty list of identities. An account always has at least one identity, so
+   * an empty list means the lookup is inconsistent, not that there is nothing to do.
+   */
   private async revokeAtProvider(accountId: string): Promise<PropagationResult> {
     const { provider, accounts } = this;
+    if (!provider) return 'complete'; // no provider is configured: there is no provider side
+    if (provider.revocationScope === 'session') return 'complete';
+    const revokeUser = provider.revokeUser?.bind(provider);
     if (this.ledger) {
-      // Durable path: the request is stored first, then carried out, and a failure leaves it for a retry.
+      // Durable path: the request is stored first, then carried out under a lease, and a failure leaves it for a retry.
       try {
         const works = await this.ledger.request(accountId, new Date(this.now()));
+        if (works.length === 0) return 'pending';
         let allDone = true;
         for (const work of works) {
-          try {
-            // A provider with nothing to revoke at its side has nothing left to do: the entry is closed.
-            await provider?.revokeUser?.(work.subject);
-            if (!(await this.ledger.complete(work))) allDone = false;
-          } catch {
+          // Held by another worker, or no way to revoke here: the entry stays pending for a worker that can.
+          if (!work.attemptId || !revokeUser) {
             allDone = false;
-            await this.ledger.fail(work).catch(() => undefined);
+            if (work.attemptId) await this.ledger.fail(work).catch(() => undefined);
+            continue;
+          }
+          let revoked = false;
+          try {
+            await revokeUser(work.subject);
+            revoked = true;
+          } catch {
+            // the provider did not confirm
+          }
+          try {
+            if (revoked) {
+              if (!(await this.ledger.complete(work))) allDone = false;
+            } else {
+              allDone = false;
+              await this.ledger.fail(work);
+            }
+          } catch {
+            allDone = false; // a lost lease or a failed write: the row is offered again
           }
         }
         return allDone ? 'complete' : 'pending';
@@ -368,13 +414,14 @@ export class SessionService {
         return 'pending';
       }
     }
-    if (!provider?.revokeUser) return 'complete';
-    // Recorded through the API: a worker with the provider's administrator access finishes it. Without
-    // a way to name the identities here, that is the only path, and the result stays 'pending'.
+    if (!revokeUser) return 'pending';
+    // Without a ledger the identities must be named here. Recorded through the API otherwise: a worker
+    // with the provider's administrator access finishes it, and the result stays 'pending'.
     if (!accounts?.identitiesOf) return 'pending';
     try {
       const identities = await accounts.identitiesOf(accountId);
-      const results = await Promise.allSettled(identities.map((identity) => provider.revokeUser!(identity.subject)));
+      if (identities.length === 0) return 'pending';
+      const results = await Promise.allSettled(identities.map((identity) => revokeUser(identity.subject)));
       return results.every((result) => result.status === 'fulfilled') ? 'complete' : 'pending';
     } catch {
       return 'pending';
@@ -434,8 +481,16 @@ export class SessionService {
   }
 
   /** Deleting the objects is tidying up: the generation change already ended them. */
-  private async cleanUp(sessionKeys: string[]): Promise<void> {
-    await Promise.allSettled(sessionKeys.map((key) => this.stores.session(key).destroy()));
+  /** Destroys the sessions. For a provider that revokes per session it also revokes each refresh token; false if any failed. */
+  private async cleanUp(sessionKeys: string[]): Promise<boolean> {
+    const perSession = this.provider?.revocationScope === 'session';
+    const results = await Promise.allSettled(
+      sessionKeys.map(async (key) => {
+        const removed = await this.stores.session(key).destroy();
+        if (perSession && removed?.refreshSecret) await this.provider!.revokeSession(removed.refreshSecret);
+      }),
+    );
+    return results.every((result) => result.status === 'fulfilled');
   }
 }
 

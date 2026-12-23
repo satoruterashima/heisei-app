@@ -171,7 +171,7 @@ describe.skipIf(!container || !databaseUrl)('authentication evidence and provide
     const subject = `ev-${unique()}`;
     const id = await register(subject, false);
     const boundary = new Date(base + 100_000);
-    const works = await admin<{ issuer: string; subject: string }>('SELECT * FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz)', [id, boundary.toISOString()]);
+    const works = await admin<{ issuer: string; subject: string }>('SELECT * FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz, false)', [id, boundary.toISOString()]);
     expect(works).toEqual([expect.objectContaining({ issuer: ISSUER, subject })]);
     await expect(sync(subject, true, 150, 99)).rejects.toThrow(/credential_revoked/);
     await expect(sync(subject, true, 150, 100)).rejects.toThrow(/credential_revoked/); // same second: cannot be told apart, refused
@@ -181,39 +181,8 @@ describe.skipIf(!container || !databaseUrl)('authentication evidence and provide
 
   it('rejects a revocation request dated in the future or for nobody', async () => {
     const id = await register(`ev-${unique()}`, false);
-    await expect(admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, now() + interval \'1 hour\')', [id])).rejects.toThrow(/invalid_revocation/);
-    expect(await admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, now())', [randomUUID()])).toEqual([]);
-  });
-
-  it('keeps the revocation ledger durable, leased, retried with a delay, and never closed by an older request', async () => {
-    const subject = `ev-${unique()}`;
-    const id = await register(subject, false);
-    const older = new Date(base + 200_000).toISOString();
-    const newer = new Date(base + 300_000).toISOString();
-    await admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz)', [id, older]);
-    // Two workers claim at once: exactly one gets this identity.
-    const claims = await Promise.all([
-      admin<{ subject: string }>('SELECT * FROM heisei_claim_provider_revocations(50)'),
-      admin<{ subject: string }>('SELECT * FROM heisei_claim_provider_revocations(50)'),
-    ]);
-    expect(claims.flat().filter((row) => row.subject === subject)).toHaveLength(1);
-    expect((await admin<{ subject: string }>('SELECT * FROM heisei_claim_provider_revocations(50)')).filter((row) => row.subject === subject)).toHaveLength(0); // leased
-    // A failure delays the next offer.
-    await admin('SELECT heisei_fail_provider_revocation($1, $2)', [ISSUER, subject]);
-    expect((await admin<{ subject: string }>('SELECT * FROM heisei_claim_provider_revocations(50)')).filter((row) => row.subject === subject)).toHaveLength(0);
-    expect(adminSql(`SELECT next_attempt_at > now() FROM provider_revocations WHERE subject = '${subject}'`)).toBe('t');
-    // A newer request arrives while the older one is in flight; completing the older one must not close it.
-    await admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz)', [id, newer]);
-    expect((await admin<{ heisei_complete_provider_revocation: boolean }>('SELECT heisei_complete_provider_revocation($1, $2, $3::timestamptz)', [ISSUER, subject, older]))[0]!.heisei_complete_provider_revocation).toBe(false);
-    expect(adminSql(`SELECT requested_boundary = '${newer}'::timestamptz AND completed_boundary = '${older}'::timestamptz FROM provider_revocations WHERE subject = '${subject}'`)).toBe('t');
-    expect((await admin<{ heisei_complete_provider_revocation: boolean }>('SELECT heisei_complete_provider_revocation($1, $2, $3::timestamptz)', [ISSUER, subject, newer]))[0]!.heisei_complete_provider_revocation).toBe(true);
-    expect((await admin<{ subject: string }>('SELECT * FROM heisei_claim_provider_revocations(50)')).filter((row) => row.subject === subject)).toHaveLength(0);
-    // An older request after a newer one never lowers the boundary.
-    await admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz)', [id, older]);
-    expect(adminSql(`SELECT requested_boundary = '${newer}'::timestamptz FROM provider_revocations WHERE subject = '${subject}'`)).toBe('t');
-    // The ledger holds no secret: its columns are fixed.
-    expect(adminSql("SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_name = 'provider_revocations'")).toBe(
-      'issuer,subject,user_id,requested_boundary,completed_boundary,attempts,next_attempt_at,lease_until,last_attempt_at,created_at,updated_at');
+    await expect(admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, now() + interval \'1 hour\', false)', [id])).rejects.toThrow(/invalid_revocation/);
+    expect(await admin('SELECT * FROM heisei_request_provider_revocation($1::uuid, now(), false)', [randomUUID()])).toEqual([]);
   });
 
   it('keeps the new tables and functions out of reach of the application roles', async () => {

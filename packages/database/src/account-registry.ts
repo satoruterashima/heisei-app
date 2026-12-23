@@ -135,7 +135,21 @@ function evidenceError(error: unknown): EvidenceRejectedError | null {
   return null;
 }
 
-export type ProviderRevocationWork = { issuer: string; subject: string; boundary: Date };
+/**
+ * One unit of provider-side work. `attemptId` is the fencing token of the lease: complete/fail must
+ * present it. It is null when the caller only recorded a request, or when another holder has the row.
+ */
+export type ProviderRevocationWork = { issuer: string; subject: string; boundary: Date; attemptId: string | null };
+
+/** The lease is no longer this caller's (expired, taken over, or a newer request replaced it). */
+export class LeaseLostError extends Error {
+  constructor() {
+    super('lease_lost');
+    this.name = 'LeaseLostError';
+  }
+}
+
+type WorkRow = { issuer: string; subject: string; requested_boundary: Date | string; attempt_id: string | null };
 
 /**
  * Durable ledger of provider-side revocations (table provider_revocations). It holds no token and
@@ -149,44 +163,68 @@ export class PostgresProviderRevocationStore {
     return this.executor.withAccountAdmin(operation);
   }
 
-  /** Records the request for every identity of the account. A newer boundary replaces an older one. */
-  async request(accountId: string, boundary: Date): Promise<ProviderRevocationWork[]> {
+  /**
+   * Records the request for every identity of the account. A newer boundary replaces an older one and
+   * ends the lease of a worker in flight. With `takeLease` the caller also gets a token for each row
+   * nobody else holds and carries the work out itself; without it the request is only recorded.
+   * An empty result means the account has no identity row (it cannot be revoked at a provider).
+   */
+  async request(accountId: string, boundary: Date, options: { takeLease?: boolean } = {}): Promise<ProviderRevocationWork[]> {
     if (!UUID.test(accountId) || !Number.isFinite(boundary.getTime())) throw new Error('invalid revocation request');
     return this.run(async (query) => {
-      const result = await query.query<{ issuer: string; subject: string; requested_boundary: Date | string }>(
-        'SELECT issuer, subject, requested_boundary FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz)',
-        [accountId, boundary.toISOString()],
+      const result = await query.query<WorkRow>(
+        'SELECT issuer, subject, requested_boundary, attempt_id FROM heisei_request_provider_revocation($1::uuid, $2::timestamptz, $3::boolean)',
+        [accountId, boundary.toISOString(), options.takeLease === true],
       );
       return result.rows.map(toWork);
     });
   }
 
-  /** Takes up to `limit` pending rows (with a lease), for a retry worker. */
+  /** Takes up to `limit` pending rows with a lease and a fresh token, for a retry worker. */
   async claimPending(limit: number): Promise<ProviderRevocationWork[]> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error('invalid limit');
     return this.run(async (query) => {
-      const result = await query.query<{ issuer: string; subject: string; requested_boundary: Date | string }>(
-        'SELECT issuer, subject, requested_boundary FROM heisei_claim_provider_revocations($1)', [limit]);
+      const result = await query.query<WorkRow>('SELECT issuer, subject, requested_boundary, attempt_id FROM heisei_claim_provider_revocations($1)', [limit]);
       return result.rows.map(toWork);
     });
   }
 
-  /** True when nothing is pending for the identity any more. Completing an older boundary leaves a newer one pending. */
+  /**
+   * True when nothing is pending for the identity any more. Throws LeaseLostError when the token is
+   * not the current one or the lease has run out: nothing changed then, and the row will be offered again.
+   */
   async complete(work: ProviderRevocationWork): Promise<boolean> {
+    if (!work.attemptId) throw new LeaseLostError();
     return this.run(async (query) => {
-      const result = await query.query<{ settled: boolean }>(
-        'SELECT heisei_complete_provider_revocation($1, $2, $3::timestamptz) AS settled', [work.issuer, work.subject, work.boundary.toISOString()]);
-      return result.rows[0]?.settled === true;
+      try {
+        const result = await query.query<{ settled: boolean }>(
+          'SELECT heisei_complete_provider_revocation($1, $2, $3::timestamptz, $4::uuid) AS settled',
+          [work.issuer, work.subject, work.boundary.toISOString(), work.attemptId],
+        );
+        return result.rows[0]?.settled === true;
+      } catch (error) {
+        throw mapLeaseError(error);
+      }
     });
   }
 
-  async fail(work: Pick<ProviderRevocationWork, 'issuer' | 'subject'>): Promise<void> {
+  /** Releases the lease with a back-off. Throws LeaseLostError (nothing changed) for a stale token. */
+  async fail(work: Pick<ProviderRevocationWork, 'issuer' | 'subject' | 'attemptId'>): Promise<void> {
+    if (!work.attemptId) throw new LeaseLostError();
     await this.run(async (query) => {
-      await query.query('SELECT heisei_fail_provider_revocation($1, $2)', [work.issuer, work.subject]);
+      try {
+        await query.query('SELECT heisei_fail_provider_revocation($1, $2, $3::uuid)', [work.issuer, work.subject, work.attemptId]);
+      } catch (error) {
+        throw mapLeaseError(error);
+      }
     });
   }
 }
 
-function toWork(row: { issuer: string; subject: string; requested_boundary: Date | string }): ProviderRevocationWork {
-  return { issuer: row.issuer, subject: row.subject, boundary: new Date(row.requested_boundary) };
+function mapLeaseError(error: unknown): unknown {
+  return error instanceof Error && /lease_lost/.test(error.message) ? new LeaseLostError() : error;
+}
+
+function toWork(row: WorkRow): ProviderRevocationWork {
+  return { issuer: row.issuer, subject: row.subject, boundary: new Date(row.requested_boundary), attemptId: row.attempt_id };
 }

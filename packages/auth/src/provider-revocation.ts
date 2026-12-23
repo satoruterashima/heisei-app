@@ -11,36 +11,62 @@
 
 import type { AuthProvider } from './provider.js';
 
-export type RevocationWork = { issuer: string; subject: string; boundary: Date };
+/** `attemptId` is the fencing token of the lease this worker holds; complete/fail must present it. */
+export type RevocationWork = { issuer: string; subject: string; boundary: Date; attemptId: string | null };
+
+/** Thrown by a source when the lease is no longer the caller's (expired, taken over, replaced). */
+export class RevocationLeaseLostError extends Error {
+  constructor() {
+    super('lease_lost');
+    this.name = 'RevocationLeaseLostError';
+  }
+}
 
 export interface RevocationWorkSource {
   claimPending(limit: number): Promise<RevocationWork[]>;
-  /** True when nothing is pending for the identity any more. */
+  /** True when nothing is pending for the identity any more. Rejects a stale lease (lease lost). */
   complete(work: RevocationWork): Promise<boolean>;
-  fail(work: Pick<RevocationWork, 'issuer' | 'subject'>): Promise<void>;
+  /** Rejects a stale lease (lease lost): a late failure must not touch a newer lease. */
+  fail(work: RevocationWork): Promise<void>;
 }
 
-export type RevocationBatchResult = { attempted: number; completed: number; failed: number; stillPending: number };
+const isLeaseLost = (error: unknown): boolean => error instanceof Error && (error.name === 'RevocationLeaseLostError' || error.name === 'LeaseLostError' || error.message === 'lease_lost');
+
+/** `leaseLost`: the lease was taken over or ran out; nothing was changed and the row will be offered again. */
+export type RevocationBatchResult = { attempted: number; completed: number; failed: number; stillPending: number; leaseLost: number };
 
 export async function runProviderRevocationBatch(
   source: RevocationWorkSource,
   provider: Pick<AuthProvider, 'revokeUser'>,
   options: { limit?: number; issuer?: string } = {},
 ): Promise<RevocationBatchResult> {
-  const result: RevocationBatchResult = { attempted: 0, completed: 0, failed: 0, stillPending: 0 };
+  const result: RevocationBatchResult = { attempted: 0, completed: 0, failed: 0, stillPending: 0, leaseLost: 0 };
   const works = await source.claimPending(options.limit ?? 20);
   for (const work of works) {
     // A worker only acts for the issuer it is configured for; the lease of other rows simply runs out.
     if (options.issuer !== undefined && work.issuer !== options.issuer) continue;
     result.attempted += 1;
+    // The provider call succeeded only if it returned. Without the capability nothing was revoked.
+    let revoked = false;
     try {
       if (!provider.revokeUser) throw new Error('provider cannot revoke a user');
       await provider.revokeUser(work.subject);
-      if (await source.complete(work)) result.completed += 1;
-      else result.stillPending += 1; // a newer request arrived meanwhile: it will be offered again
+      revoked = true;
     } catch {
-      result.failed += 1;
-      await source.fail(work).catch(() => undefined);
+      // revoked stays false
+    }
+    try {
+      if (revoked) {
+        if (await source.complete(work)) result.completed += 1;
+        else result.stillPending += 1; // a newer request arrived meanwhile: it will be offered again
+      } else {
+        result.failed += 1;
+        await source.fail(work);
+      }
+    } catch (error) {
+      // A lost lease is not a failure of this work: another holder (or a newer request) owns it now.
+      if (isLeaseLost(error)) result.leaseLost += 1;
+      else if (revoked) result.failed += 1; // done at the provider but not recorded: it is offered again
     }
   }
   return result;

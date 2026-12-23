@@ -41,7 +41,7 @@ jobs:
         timeout-minutes: 8
         run: |
           pnpm --config.verifyDepsBeforeRun=warn --filter @heisei/web exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/web-tests.json"
-          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 142 "web tests"
+          node scripts/assert-vitest-report.mjs "$RUNNER_TEMP/web-tests.json" 159 "web tests"
       - name: Session Durable Objects in real workerd (races, failures, time boundaries)
         timeout-minutes: 8
         run: |
