@@ -9,7 +9,7 @@
 // budget limits distributed abuse, at the cost that a flood can lock out normal
 // users of that scope for one window; that trade-off is intended for a first release.
 
-export type RateScope = 'challenge' | 'login' | 'register' | 'refresh';
+export type RateScope = 'challenge' | 'login' | 'register' | 'refresh' | 'verification' | 'mail' | 'reset';
 
 export type RatePolicy = { windowMs: number; perCaller: number; global?: number };
 
@@ -24,6 +24,11 @@ export const RATE_POLICY: Record<RateScope, RatePolicy> = {
   register: { windowMs: 60 * MINUTE, perCaller: 5, global: 300 },
   // Calls to the provider for a new token, per session.
   refresh: { windowMs: MINUTE, perCaller: 6 },
+  // Emails the provider sends for us (verification resend, password reset): each one costs and can annoy.
+  mail: { windowMs: 60 * MINUTE, perCaller: 5, global: 300 },
+  reset: { windowMs: 60 * MINUTE, perCaller: 5, global: 300 },
+  // Verification steps of a signed-in account (age declaration, status reads that reach the API).
+  verification: { windowMs: 10 * MINUTE, perCaller: 20, global: 2_000 },
 };
 
 const IP = /^[0-9a-f:.]{3,45}$/iu;

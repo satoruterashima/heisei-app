@@ -10,7 +10,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./jwt": "./src/jwt.ts",
-    "./provider": "./src/provider.ts"
+    "./provider": "./src/provider.ts",
+    "./firebase": "./src/firebase.ts",
+    "./auth-level": "./src/auth-level.ts",
+    "./sms-verification": "./src/sms-verification.ts",
+    "./provider-revocation": "./src/provider-revocation.ts"
   },
   "dependencies": {
     "hono": "^4.13.16"

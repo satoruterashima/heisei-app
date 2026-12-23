@@ -7,11 +7,14 @@ import type { SessionNamespaces } from '../session-core';
 import { SessionService } from '../session-service';
 import { createFakeProvider, memoryAccounts } from './fake-provider';
 import { memoryStores } from './memory-stores';
+import { createMockIdp } from './mock-idp';
+import { createMockPhoneService } from './mock-phone';
 
 type Dev = Awaited<ReturnType<typeof build>>;
 
 async function build() {
   const fake = await createFakeProvider();
+  const idp = createMockIdp(fake.issueToken);
   const provider = {
     ...fake.provider,
     async verifySignIn(credential: { token: string }) {
@@ -20,11 +23,34 @@ async function build() {
         token: name ? await fake.issueToken(name, { email_verified: true }) : credential.token,
       });
     },
+    async sendVerificationEmail(idToken: string) {
+      await idp.handle('sendOobCode', { requestType: 'VERIFY_EMAIL', idToken });
+    },
+    async sendPasswordReset(email: string) {
+      await idp.handle('sendOobCode', { requestType: 'PASSWORD_RESET', email });
+    },
   };
-  return { provider, accounts: memoryAccounts().directory, memory: memoryStores().namespaces };
+  const memoryAccount = memoryAccounts();
+  const phone = createMockPhoneService({
+    outbox: idp.outbox,
+    onVerified: (accountId) => memoryAccount.grantEvidence(accountId, 'phone_verified'),
+  });
+  return { provider, accounts: memoryAccount.directory, memory: memoryStores().namespaces, idp, phone };
 }
 
 const globals = globalThis as typeof globalThis & { __HEISEI_DEV_AUTH__?: Promise<Dev> };
+
+/** The mock Firebase REST endpoints and outbox, for the local test routes only. */
+export async function devMockIdp() {
+  const dev = await (globals.__HEISEI_DEV_AUTH__ ??= build());
+  return dev.idp;
+}
+
+/** The mock SMS verification, for the local test routes only. */
+export async function devMockPhone() {
+  const dev = await (globals.__HEISEI_DEV_AUTH__ ??= build());
+  return dev.phone;
+}
 
 export async function devSessionService(namespaces: SessionNamespaces | undefined): Promise<SessionService> {
   const dev = await (globals.__HEISEI_DEV_AUTH__ ??= build());

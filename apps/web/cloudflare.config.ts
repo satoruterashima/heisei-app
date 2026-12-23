@@ -8,7 +8,7 @@ import { bindings, defineConfig, defineWorker, exports } from 'cf/config';
 // When it is unset the binding is omitted and state-changing routes answer 500.
 // The other variables are optional. HEISEI_TEST_AUTH has no effect on a
 // production build, which does not contain the test authentication code.
-const optional = ['APP_ORIGIN', 'HEISEI_SESSION_IDLE_SECONDS', 'HEISEI_SESSION_ABSOLUTE_SECONDS', 'HEISEI_TEST_AUTH'];
+const optional = ['APP_ORIGIN', 'HEISEI_SESSION_IDLE_SECONDS', 'HEISEI_SESSION_ABSOLUTE_SECONDS', 'HEISEI_TEST_AUTH', 'HEISEI_AUTH_PROVIDER', 'FIREBASE_PROJECT_ID', 'FIREBASE_WEB_API_KEY', 'HEISEI_API_BASE_URL'];
 const variables = Object.fromEntries(
   optional.flatMap((name) => {
     const value = process.env[name];

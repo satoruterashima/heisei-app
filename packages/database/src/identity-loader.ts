@@ -1,3 +1,4 @@
+import { REQUIRED_EVIDENCE_BY_LEVEL } from '@heisei/auth';
 import type { IdentityLoader } from '@heisei/auth';
 import type { AccountRole, AccountStatus, AuthIdentity, AuthLevel, MembershipType, JwtClaims } from '@heisei/auth';
 
@@ -61,16 +62,6 @@ function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
-// These are internal evidence categories from the approved level design, not
-// provider names. Unknown or unapproved evidence never upgrades a level.
-const requiredEvidenceByLevel: Record<AuthLevel, readonly string[]> = {
-  0: [],
-  1: ['email_verified'],
-  2: ['email_verified', 'phone_verified', 'age_self_declared'],
-  3: ['email_verified', 'phone_verified', 'age_self_declared', 'age_verified'],
-  4: ['email_verified', 'phone_verified', 'age_self_declared', 'age_verified', 'identity_verified'],
-};
-
 /**
  * Adapter boundary for a trusted DB query. It never verifies a JWT and never
  * accepts authorization attributes from the client.
@@ -92,7 +83,7 @@ export class DatabaseIdentityLoader implements IdentityLoader {
       const verifiedKinds = new Set(
         record.verifications.filter((item) => item.status === 'verified').map((item) => item.kind),
       );
-      if (requiredEvidenceByLevel[record.authLevel].some((kind) => !verifiedKinds.has(kind))) return null;
+      if (REQUIRED_EVIDENCE_BY_LEVEL[record.authLevel].some((kind) => !verifiedKinds.has(kind))) return null;
 
       const loadedRoles = record.roles.filter(isRole);
       if (loadedRoles.length !== record.roles.length) return null;

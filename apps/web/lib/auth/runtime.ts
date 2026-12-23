@@ -1,11 +1,13 @@
 // Wires the session service for the current server runtime.
 //
 // - Cloudflare Workers: worker/index.ts publishes the Durable Object namespaces.
-// - A production build has no authentication provider yet, so sign-in is
+// - A production build signs in only through a completely configured provider
+//   (HEISEI_AUTH_PROVIDER=firebase and its variables); otherwise sign-in is
 //   unavailable. Nothing here pretends otherwise.
 // - Test authentication exists only outside production builds and only when
 //   HEISEI_TEST_AUTH=1. The bundler removes that branch from production output.
 
+import { firebaseSessionService } from './firebase-runtime';
 import { sessionConfig } from './config';
 import type { SessionNamespaces } from './session-core';
 import { SessionService } from './session-service';
@@ -25,6 +27,7 @@ export async function getSessionService(): Promise<SessionService | null> {
     }
   }
   const namespaces = globals.__HEISEI_SESSION_NAMESPACES__;
-  // No provider adapter or account directory is configured until one is approved.
-  return namespaces ? new SessionService(namespaces, null, null, sessionConfig()) : null;
+  if (!namespaces) return null;
+  // Firebase only when it is configured completely; otherwise sign-in stays unavailable.
+  return firebaseSessionService(namespaces, process.env) ?? new SessionService(namespaces, null, null, sessionConfig());
 }

@@ -2,20 +2,24 @@
 //
 // The policy is built per request because scripts are allowed by nonce: no
 // 'unsafe-inline' and no 'unsafe-eval' for scripts in production. Styles come from
-// files only. Nothing outside this origin is allowed; the provider's domains
-// (WEB-004-B) will be added here one by one, narrowly, when an adapter needs them.
+// files only. Nothing outside this origin is allowed; the provider's two API hosts
+// are added to connect-src only when HEISEI_AUTH_PROVIDER=firebase. No script, frame or
+// image source is opened for it: the browser client uses fetch, not the Firebase SDK.
 //
 // 'unsafe-eval' and inline styles are added in development only: the dev servers
 // need them for hot reload.
 
-export function contentSecurityPolicy(nonce: string, development: boolean): string {
+/** The only hosts the browser may call for sign-in with Firebase (email and password, REST). */
+export const FIREBASE_CONNECT_SOURCES = ['https://identitytoolkit.googleapis.com', 'https://securetoken.googleapis.com'] as const;
+
+export function contentSecurityPolicy(nonce: string, development: boolean, options: { firebase?: boolean } = {}): string {
   const directives: Array<[string, string[]]> = [
     ['default-src', ["'self'"]],
     ['script-src', ["'self'", `'nonce-${nonce}'`, "'strict-dynamic'", ...(development ? ["'unsafe-eval'"] : [])]],
     ['style-src', ["'self'", ...(development ? ["'unsafe-inline'"] : [])]],
     ['img-src', ["'self'", 'data:', 'blob:']],
     ['font-src', ["'self'"]],
-    ['connect-src', ["'self'"]],
+    ['connect-src', ["'self'", ...(options.firebase ? FIREBASE_CONNECT_SOURCES : [])]],
     ['manifest-src', ["'self'"]],
     ['worker-src', ["'self'"]],
     ['object-src', ["'none'"]],

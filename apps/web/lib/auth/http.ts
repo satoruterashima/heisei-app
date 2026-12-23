@@ -16,6 +16,7 @@ const STATUS: Record<AuthErrorCode, number> = {
   unauthenticated: 401,
   session_revoked: 401,
   not_registered: 403,
+  email_not_verified: 403,
   account_not_active: 403,
   busy: 409,
   provider_unavailable: 503,

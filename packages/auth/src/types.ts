@@ -33,6 +33,8 @@ export type JwtClaims = {
   authTime?: number;
   emailVerified?: boolean;
   phoneVerified?: boolean;
+  /** Verified provider claims that the verifier was asked to keep. */
+  extra?: Readonly<Record<string, unknown>>;
 };
 
 export type AuthContext = {
